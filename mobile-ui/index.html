@@ -69,6 +69,32 @@
         </footer>
     </section>
 
+    <!-- Chat tree -->
+    <section id="screen-tree" class="screen" hidden>
+        <header class="bar chat-bar">
+            <button class="icon-btn" id="btn-tree-back" aria-label="Back to chat">
+                <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <div class="chat-who-text" style="flex:1;min-width:0">
+                <span id="tree-title" class="tree-title">Chat tree</span>
+                <span id="tree-sub" class="tree-sub"></span>
+            </div>
+            <button class="icon-btn" id="btn-tree-current" aria-label="Show current chat">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+            </button>
+        </header>
+        <div id="tree-view" class="tree-view">
+            <div id="tree-canvas" class="tree-canvas"></div>
+            <div class="tree-legend">
+                <span><i class="dot you"></i>You</span><span><i class="dot ch"></i>Character</span><span><i class="dot cur"></i>Current chat</span>
+            </div>
+            <div class="tree-zoom">
+                <button class="icon-btn" id="btn-zoom-in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button class="icon-btn" id="btn-zoom-out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+            </div>
+        </div>
+    </section>
+
     <!-- Bottom sheets & dialogs live here -->
     <div id="scrim" class="scrim" hidden></div>
     <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true">

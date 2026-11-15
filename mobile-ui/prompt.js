@@ -163,7 +163,7 @@ function getOrder(oai) {
  * @param {object} p.wi world info result from activateWorldInfo
  * @param {string} [p.impersonate] if set, ask the model to write as the user
  */
-export function buildPrompt({ oai, powerUser, char, history, userName, persona, wi, impersonate, model }) {
+export function buildPrompt({ oai, powerUser, char, history, userName, persona, wi, impersonate, continuing, model }) {
     const ctx = { charName: char.name, userName, char, persona, model, lastMessage: history.at(-1)?.mes || '' };
     const prompts = Object.fromEntries((oai.prompts || []).map(p => [p.identifier, p]));
     const order = getOrder(oai);
@@ -248,7 +248,10 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
     const tail = [];
     if (impersonate) tail.push({ role: 'system', content: substitute(oai.impersonation_prompt || '', ctx) });
     else if (oai.assistant_prefill && /claude/i.test(model || '')) tail.push({ role: 'assistant', content: substitute(oai.assistant_prefill, ctx) });
-    if (!historyMsgs.length && oai.send_if_empty) historyMsgs.push({ role: 'user', content: substitute(oai.send_if_empty, ctx) });
+    // Like SillyTavern: an empty send after the character's turn uses the "empty message" prompt.
+    if (!impersonate && !continuing && oai.send_if_empty && historyMsgs.at(-1)?.role !== 'user') {
+        historyMsgs.push({ role: 'user', content: substitute(oai.send_if_empty, ctx) });
+    }
 
     // Fit into the context budget: drop oldest history (then examples) first.
     const budget = Math.max(512, (Number(oai.openai_max_context) || 8192) - (Number(oai.openai_max_tokens) || 300));

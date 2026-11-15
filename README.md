@@ -14,11 +14,12 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 ## What's in the mobile view
 - Character grid with search and card import (PNG, JSON, YAML, CHARX, BYAF)
 - Chat with streaming, swipes (swipe the last reply sideways, or use the arrows), edit, delete, regenerate, continue, branch, and "write my reply"
+- Chat tree: every saved chat and swipe of a character as one zoomable tree; tap a message to preview it, jump to it, or continue from there as a new branch
 - Chat list per character: new, import (.jsonl, plus .json from Agnai, CAI Tools, oobabooga, RisuAI, Kobold Lite), open, rename, delete
 - Personas: create, pick, edit
 - Presets: pick, adjust the common samplers, save
 - Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model)
-- Advanced: more samplers, the preset's prompt list, custom API body/headers, server log
+- Advanced: more samplers, the preset's prompt list, utility prompts (impersonation, continue, empty message, formats), custom API body/headers, server log
 
 Character lorebooks and global world info are applied with basic keyword matching in the mobile view.
 For exact SillyTavern behaviour (recursion, budgets, timed effects) use the full UI.

@@ -1,6 +1,7 @@
 import { DOMPurify, showdown } from '/lib.js';
 import * as api from './api.js';
 import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
+import { buildTree, layoutTree, pathMessages } from './tree.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const el = (tag, props = {}, ...kids) => {
@@ -33,6 +34,7 @@ const ICONS = {
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
+    tree: '<circle cx="12" cy="4" r="2"/><circle cx="6" cy="13" r="2"/><circle cx="18" cy="13" r="2"/><circle cx="18" cy="21" r="1.6"/><path d="M12 6v3M12 9l-6 2M12 9l6 2M18 15v4"/>',
     branch: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/>',
 };
 
@@ -123,6 +125,16 @@ function show(screen) {
 async function route() {
     const h = location.hash;
     closeSheet(true);
+    if (h.startsWith('#/tree/')) {
+        const avatar = decodeURIComponent(h.slice(7));
+        if (!S.char || S.char.avatar !== avatar) {
+            const ok = await openCharacter(avatar);
+            if (!ok) { location.replace('#/'); return; }
+        }
+        show('screen-tree');
+        openTree();
+        return;
+    }
     if (h.startsWith('#/chat/')) {
         const avatar = decodeURIComponent(h.slice(7));
         if (!S.char || S.char.avatar !== avatar) {
@@ -130,7 +142,16 @@ async function route() {
             if (!ok) { location.replace('#/'); return; }
         }
         show('screen-chat');
-        scrollToEnd();
+        if (S.pendingScroll !== null && S.pendingScroll !== undefined) {
+            const i = S.pendingScroll;
+            S.pendingScroll = null;
+            requestAnimationFrame(() => {
+                const n = document.querySelector(`.msg[data-i="${i}"]`);
+                if (n) { n.scrollIntoView({ block: 'center' }); n.classList.add('flash'); setTimeout(() => n.classList.remove('flash'), 1700); }
+            });
+        } else {
+            scrollToEnd();
+        }
     } else {
         show('screen-chars');
         renderChars();
@@ -139,7 +160,7 @@ async function route() {
 
 window.stmBack = () => {
     if (!$('#sheet').hidden) { closeSheet(); return true; }
-    if (location.hash.startsWith('#/chat/')) { history.back(); return true; }
+    if (location.hash.startsWith('#/chat/') || location.hash.startsWith('#/tree/')) { history.back(); return true; }
     return false;
 };
 
@@ -507,7 +528,7 @@ async function generate(mode = 'normal') {
         S.settings.world_info_settings || {});
     let { messages, stats } = buildPrompt({
         oai: oai(), powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
-        persona: persona.description, wi, impersonate: mode === 'impersonate', model: conn().model,
+        persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
     });
     if (mode === 'continue') {
         messages.push({ role: 'system', content: substitute(oai().continue_nudge_prompt || '[Continue your last message without repeating its original content.]', { charName: S.char.name, userName: persona.name, char: S.char }) });
@@ -796,6 +817,7 @@ function toolsSheet() {
     }
     items.push(actionItem('plus', 'New chat', () => startNewChat()));
     items.push(actionItem('chat', 'All chats with ' + S.char.name, () => chatsSheet()));
+    items.push(actionItem('tree', 'Chat tree', () => { location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); }));
     openSheet(el('div', { class: 'action-list' }, ...items));
 }
 
@@ -827,6 +849,7 @@ async function chatsSheet() {
         el('div', { class: 'btn-row' },
             el('button', { class: 'btn primary', onclick: async () => { closeSheet(); await startNewChat(); } }, 'New chat'),
             el('button', { class: 'btn', onclick: () => importInput.click() }, 'Import chat')),
+        el('button', { class: 'btn block', style: 'margin-top:10px', onclick: () => { closeSheet(true); location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); } }, 'Show as a tree'),
         el('p', { class: 'hint', style: 'margin-top:10px' }, 'Import accepts SillyTavern .jsonl chats, plus .json exports from Agnai, CAI Tools, oobabooga, RisuAI and Kobold Lite.'),
         importInput,
         el('h3', {}, `${chats.length} saved`));
@@ -1269,6 +1292,26 @@ function advancedTab(box) {
         }
         box.append(card);
     }
+    box.append(el('h3', {}, 'Utility prompts'),
+        el('p', { class: 'hint' }, 'Short instructions used by specific actions. {{char}} and {{user}} are replaced with names. Use “Save to preset” on the Preset tab to keep changes in the preset.'));
+    const UTIL = [
+        ['impersonation_prompt', 'Write my reply for me', 'Added at the end of the prompt when the model writes your message.'],
+        ['continue_nudge_prompt', 'Continue last reply', 'Added when you ask the model to keep writing its last message.'],
+        ['send_if_empty', 'Empty message', 'Sent as your message when you tap send with an empty box. Leave empty to send nothing.'],
+        ['new_chat_prompt', 'Chat start marker', 'Placed right before the chat history.'],
+        ['new_example_chat_prompt', 'Example dialogue marker', 'Placed before each block of example dialogue.'],
+        ['scenario_format', 'Scenario format', 'How the scenario is wrapped. {{scenario}} is the card’s scenario.'],
+        ['personality_format', 'Personality format', 'How the personality is wrapped. {{personality}} is the card’s personality.'],
+        ['wi_format', 'Lorebook format', 'How activated lorebook entries are wrapped. {0} is the entries.'],
+        ['assistant_prefill', 'Reply prefill (Claude models)', 'Text the reply is forced to start with.'],
+    ];
+    for (const [key, label, help] of UTIL) {
+        const ta = el('textarea', { rows: 3 });
+        ta.value = o[key] ?? '';
+        ta.addEventListener('change', () => { o[key] = ta.value; persistSettings(); });
+        box.append(el('div', { class: 'prompt-card' }, el('div', { class: 'pc-head' }, el('b', {}, label)), el('div', { class: 'hint' }, help), ta));
+    }
+
     if (o.chat_completion_source === 'custom') {
         const inc = el('textarea', { rows: 3, placeholder: 'YAML, e.g.\nrepetition_penalty: 1.05' });
         inc.value = o.custom_include_body || '';
@@ -1293,6 +1336,245 @@ function advancedTab(box) {
                 el('button', { class: 'btn', onclick: () => window.AndroidBridge.restartServer() }, 'Restart server')),
             log);
     }
+}
+
+// ------------------------------------------------------------------------
+// Chat tree
+// ------------------------------------------------------------------------
+const TREE = { view: { x: 0, y: 0, k: 1 }, data: null, sel: null };
+const GAP_X = 34;
+const GAP_Y = 36;
+const R = 11;
+
+async function openTree() {
+    const canvas = $('#tree-canvas');
+    canvas.textContent = '';
+    $('#tree-view').querySelector('.tree-empty')?.remove();
+    $('#tree-title').textContent = `${S.char.name}: chat tree`;
+    $('#tree-sub').textContent = 'Loading chats…';
+    if (saveTimer) await saveChatNow();
+    const list = await api.listChats(S.char.avatar);
+    const chats = [];
+    for (let i = 0; i < list.length; i += 4) {
+        const batch = await Promise.all(list.slice(i, i + 4).map(async (c) => {
+            const file = c.file_name.replace(/\.jsonl$/, '');
+            const { messages } = splitChat(await api.getChat(S.char, file));
+            return { file, messages, mtime: Date.parse(c.last_mes) || 0 };
+        }));
+        chats.push(...batch);
+    }
+    const tree = buildTree(chats);
+    const { cols, maxDepth } = layoutTree(tree.root);
+    TREE.data = { ...tree, chatsByFile: new Map(chats.map(c => [c.file, c])) };
+    TREE.sel = null;
+    const branches = tree.nodes.filter(n => n.children.size > 1).length;
+    $('#tree-sub').textContent = `${chats.length} chat${chats.length === 1 ? '' : 's'} · ${tree.nodes.length} messages · ${branches} branch point${branches === 1 ? '' : 's'}`;
+    if (!tree.nodes.length) {
+        $('#tree-view').append(el('div', { class: 'tree-empty' }, 'No messages yet.'));
+        return;
+    }
+    drawTree(cols, maxDepth);
+    focusCurrent(true);
+}
+
+function treeXY(n) {
+    return [40 + n.x * GAP_X, 30 + n.depth * GAP_Y];
+}
+
+function drawTree(cols, maxDepth) {
+    const { nodes, root } = TREE.data;
+    const NS = 'http://www.w3.org/2000/svg';
+    const W = 80 + cols * GAP_X;
+    const H = 60 + (maxDepth + 1) * GAP_Y;
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    const useImages = nodes.length <= 1500;
+    svg.innerHTML = '<defs><clipPath id="cc" clipPathUnits="objectBoundingBox"><circle cx=".5" cy=".5" r=".5"/></clipPath></defs>';
+    const isCur = (n) => n.on.some(r => r.file === S.chatFile);
+    const edges = document.createElementNS(NS, 'g');
+    const dots = document.createElementNS(NS, 'g');
+    const charImg = api.avatarThumb(S.char.avatar);
+    const userImg = api.personaThumb(S.settings.user_avatar);
+    for (const n of nodes) {
+        const [x, y] = treeXY(n);
+        if (n.parent && n.parent !== root) {
+            const [px, py] = treeXY(n.parent);
+            const path = document.createElementNS(NS, 'path');
+            const my = (py + y) / 2;
+            path.setAttribute('d', px === x ? `M${px},${py}L${x},${y}` : `M${px},${py}C${px},${my} ${x},${my} ${x},${y}`);
+            path.setAttribute('class', 'edge' + (isCur(n) && isCur(n.parent) ? ' cur' : ''));
+            edges.append(path);
+        }
+        const g = document.createElementNS(NS, 'g');
+        g.setAttribute('class', `node ${n.isUser ? 'user' : 'char'}${isCur(n) ? ' cur' : ''}${!n.on.length ? ' alt' : ''}`);
+        g.dataset.id = n.id;
+        g.setAttribute('transform', `translate(${x},${y})`);
+        let inner = `<circle class="ring" r="${R}"/>`;
+        if (useImages) {
+            const href = n.isUser ? userImg : charImg;
+            inner += `<image href="${href}" x="${-R + 2}" y="${-R + 2}" width="${2 * R - 4}" height="${2 * R - 4}" clip-path="url(#cc)" preserveAspectRatio="xMidYMid slice"/>`;
+        } else if (n.isUser) {
+            inner += `<circle class="u" r="${R - 4}"/>`;
+        }
+        inner += `<circle r="${R + 8}" fill="transparent"/>`;
+        g.innerHTML = inner;
+        dots.append(g);
+    }
+    svg.append(edges, dots);
+    $('#tree-canvas').append(svg);
+    TREE.size = { W, H };
+}
+
+function applyView() {
+    const v = TREE.view;
+    $('#tree-canvas').style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
+}
+
+function focusNode(n, k) {
+    const view = $('#tree-view');
+    const [x, y] = treeXY(n);
+    TREE.view.k = k ?? TREE.view.k;
+    TREE.view.x = view.clientWidth / 2 - x * TREE.view.k;
+    TREE.view.y = view.clientHeight * 0.45 - y * TREE.view.k;
+    applyView();
+}
+
+function focusCurrent(initial = false) {
+    if (!TREE.data) return;
+    const tip = TREE.data.nodes.find(n => n.on.some(r => r.file === S.chatFile && r.last))
+        || TREE.data.nodes.filter(n => n.on.some(r => r.file === S.chatFile)).pop()
+        || TREE.data.nodes.at(-1);
+    const fit = Math.min(1.2, Math.max(0.35, ($('#tree-view').clientWidth - 20) / TREE.size.W));
+    focusNode(tip, initial ? fit : undefined);
+}
+
+function zoomAt(factor, cx, cy) {
+    const v = TREE.view;
+    const k = Math.min(3, Math.max(0.12, v.k * factor));
+    v.x = cx - (cx - v.x) * (k / v.k);
+    v.y = cy - (cy - v.y) * (k / v.k);
+    v.k = k;
+    applyView();
+}
+
+function setupTreeGestures() {
+    const view = $('#tree-view');
+    const pts = new Map();
+    let moved = 0;
+    let last = null;
+    view.addEventListener('pointerdown', (e) => {
+        view.setPointerCapture(e.pointerId);
+        pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pts.size === 1) { moved = 0; last = null; }
+    });
+    view.addEventListener('pointermove', (e) => {
+        if (!pts.has(e.pointerId)) return;
+        const prev = pts.get(e.pointerId);
+        const cur = { x: e.clientX, y: e.clientY };
+        if (pts.size === 1) {
+            TREE.view.x += cur.x - prev.x;
+            TREE.view.y += cur.y - prev.y;
+            moved += Math.abs(cur.x - prev.x) + Math.abs(cur.y - prev.y);
+            applyView();
+        } else if (pts.size === 2) {
+            const [a, b] = [...pts.entries()].map(([id, p]) => (id === e.pointerId ? cur : p));
+            const dist = Math.hypot(a.x - b.x, a.y - b.y);
+            const rect = view.getBoundingClientRect();
+            const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
+            if (last) {
+                zoomAt(dist / last.dist, mid.x, mid.y);
+                TREE.view.x += mid.x - last.mid.x;
+                TREE.view.y += mid.y - last.mid.y;
+                applyView();
+            }
+            last = { dist, mid };
+            moved += 100;
+        }
+        pts.set(e.pointerId, cur);
+    });
+    const up = (e) => {
+        if (!pts.has(e.pointerId)) return;
+        pts.delete(e.pointerId);
+        if (pts.size < 2) last = null;
+        if (pts.size === 0 && moved < 10 && e.type === 'pointerup') {
+            const hit = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.closest?.('.node'));
+            const g = hit?.closest('.node');
+            if (g) previewNode(Number(g.dataset.id));
+        }
+    };
+    view.addEventListener('pointerup', up);
+    view.addEventListener('pointercancel', up);
+    view.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const rect = view.getBoundingClientRect();
+        zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - rect.left, e.clientY - rect.top);
+    }, { passive: false });
+    $('#btn-zoom-in').addEventListener('click', () => zoomAt(1.3, view.clientWidth / 2, view.clientHeight / 2));
+    $('#btn-zoom-out').addEventListener('click', () => zoomAt(1 / 1.3, view.clientWidth / 2, view.clientHeight / 2));
+    $('#btn-tree-current').addEventListener('click', () => focusCurrent());
+    $('#btn-tree-back').addEventListener('click', () => { if (history.length > 1) history.back(); else location.hash = '#/chat/' + encodeURIComponent(S.char.avatar); });
+}
+
+function previewNode(id) {
+    const n = TREE.data.nodes.find(x => x.id === id);
+    if (!n) return;
+    document.querySelectorAll('#tree-canvas .node.sel').forEach(g => g.classList.remove('sel'));
+    document.querySelector(`#tree-canvas .node[data-id="${id}"]`)?.classList.add('sel');
+    const inCurrent = n.on.find(r => r.file === S.chatFile);
+    const endsChat = n.on.find(r => r.last);
+    const chips = [el('span', { class: 'chip' }, `Message ${n.depth + 1}`)];
+    if (n.on.length) chips.push(el('span', { class: 'chip' }, `In ${n.on.length} chat${n.on.length === 1 ? '' : 's'}`));
+    else chips.push(el('span', { class: 'chip' }, 'Alternative version (swipe)'));
+    if (inCurrent) chips.push(el('span', { class: 'chip' }, 'In the current chat'));
+    if (n.children.size > 1) chips.push(el('span', { class: 'chip' }, `${n.children.size} ways forward`));
+    const body = el('div', { class: 'msg-body preview-text' });
+    body.innerHTML = renderText(n.text);
+    const buttons = [];
+    if (n.on.length) {
+        buttons.push(el('button', {
+            class: 'btn', onclick: async () => {
+                const ref = inCurrent || [...n.on].sort((a, b) => b.mtime - a.mtime)[0];
+                closeSheet(true);
+                if (ref.file !== S.chatFile) await switchChat(ref.file);
+                S.pendingScroll = ref.index;
+                location.hash = '#/chat/' + encodeURIComponent(S.char.avatar);
+            },
+        }, 'Show in chat'));
+    }
+    buttons.push(el('button', {
+        class: 'btn primary', onclick: async () => {
+            closeSheet(true);
+            if (endsChat) {
+                if (endsChat.file !== S.chatFile) await switchChat(endsChat.file);
+                location.hash = '#/chat/' + encodeURIComponent(S.char.avatar);
+                return;
+            }
+            const msgs = pathMessages(n, TREE.data.chatsByFile);
+            const source = (n.on[0] || n.swipes[0]).file;
+            const srcHeader = splitChat(await api.getChat(S.char, source)).header;
+            S.chatFile = `Branch #${n.depth + 1} - ${chatTimestamp()}`;
+            S.header = { ...structuredClone(srcHeader), create_date: chatTimestamp() };
+            S.header.chat_metadata = { ...(S.header.chat_metadata || {}), integrity: uuid(), main_chat: source };
+            S.messages = msgs;
+            S.ctxNote = null;
+            await saveChatNow();
+            await api.setCharacterChat(S.char.avatar, S.chatFile);
+            S.char.chat = S.chatFile;
+            renderChatHeader();
+            renderMessages();
+            location.hash = '#/chat/' + encodeURIComponent(S.char.avatar);
+            toast('New branch started here');
+        },
+    }, endsChat ? 'Continue this chat' : 'Continue from here'));
+    openSheet(el('div', {},
+        el('h2', {}, n.isUser ? (n.name || 'You') : (n.name || S.char.name)),
+        el('div', { class: 'preview-meta' }, ...chips),
+        body,
+        el('div', { class: 'btn-row' }, ...buttons),
+        el('p', { class: 'hint', style: 'margin-top:10px' }, endsChat
+            ? 'A saved chat ends with this message, so continuing opens it.'
+            : 'Continuing makes a new chat that ends at this message. Your other chats stay as they are.')));
 }
 
 // ------------------------------------------------------------------------
@@ -1334,6 +1616,7 @@ async function boot() {
             e.preventDefault(); send();
         }
     });
+    setupTreeGestures();
     window.addEventListener('hashchange', route);
     window.addEventListener('beforeunload', () => { if (saveTimer) saveChatNow(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveChatNow(); });
