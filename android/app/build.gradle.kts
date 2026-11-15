@@ -15,7 +15,7 @@ android {
         targetSdk = 34
         versionCode = ciVersionCode
         versionName = "1.19.0-m$ciVersionCode"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        ndk { abiFilters += listOf(System.getenv("ABI") ?: "arm64-v8a") }
     }
 
     signingConfigs {

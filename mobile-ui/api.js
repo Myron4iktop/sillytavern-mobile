@@ -1,0 +1,282 @@
+// Thin client for the SillyTavern server API (same origin).
+
+let csrfToken = null;
+
+async function token() {
+    if (csrfToken) return csrfToken;
+    const r = await fetch('/csrf-token');
+    csrfToken = (await r.json()).token;
+    return csrfToken;
+}
+
+export async function headers(json = true) {
+    const h = { 'X-CSRF-Token': await token() };
+    if (json) h['Content-Type'] = 'application/json';
+    return h;
+}
+
+export async function post(url, body = {}, { raw = false, signal } = {}) {
+    const r = await fetch(url, {
+        method: 'POST',
+        headers: await headers(),
+        body: JSON.stringify(body),
+        signal,
+        cache: 'no-cache',
+    });
+    if (raw) return r;
+    if (!r.ok) {
+        let detail = '';
+        try { detail = await r.text(); } catch { /* ignore */ }
+        throw new Error(`${url} failed (${r.status})${detail ? ': ' + detail.slice(0, 200) : ''}`);
+    }
+    const text = await r.text();
+    if (!text) return null;
+    try { return JSON.parse(text); } catch { return text; }
+}
+
+export async function upload(url, formData) {
+    const r = await fetch(url, { method: 'POST', headers: await headers(false), body: formData });
+    if (!r.ok) throw new Error(`${url} failed (${r.status}): ${(await r.text()).slice(0, 200)}`);
+    const t = await r.text();
+    try { return JSON.parse(t); } catch { return t; }
+}
+
+// ---- Settings -------------------------------------------------------------
+
+export async function loadSettings() {
+    const data = await post('/api/settings/get');
+    const settings = typeof data.settings === 'string' ? JSON.parse(data.settings) : (data.settings || {});
+    const presets = (data.openai_setting_names || []).map((name, i) => {
+        let preset = {};
+        try { preset = JSON.parse(data.openai_settings[i]); } catch { /* ignore */ }
+        return { name, preset };
+    });
+    return { settings, presets, worldNames: data.world_names || [] };
+}
+
+let saveChain = Promise.resolve();
+export function saveSettings(settings) {
+    // Serialise saves so an older snapshot never lands after a newer one.
+    saveChain = saveChain.then(() => post('/api/settings/save', settings)).catch(e => console.error(e));
+    return saveChain;
+}
+
+export async function savePreset(name, preset) {
+    return post('/api/presets/save', { apiId: 'openai', name, preset });
+}
+
+// ---- Secrets --------------------------------------------------------------
+
+export const SECRET = { openrouter: 'api_key_openrouter', custom: 'api_key_custom' };
+
+export async function secretState() {
+    return (await post('/api/secrets/read')) || {};
+}
+
+export async function writeSecret(key, value) {
+    return post('/api/secrets/write', { key, value, label: 'Mobile' });
+}
+
+// ---- Characters -----------------------------------------------------------
+
+export async function listCharacters() {
+    const list = await post('/api/characters/all');
+    return Array.isArray(list) ? list : [];
+}
+
+export async function getCharacter(avatar) {
+    return post('/api/characters/get', { avatar_url: avatar });
+}
+
+export async function importCharacter(file) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const fd = new FormData();
+    fd.append('avatar', file);
+    fd.append('file_type', ext);
+    const res = await upload('/api/characters/import', fd);
+    if (!res || res.error) throw new Error(`Could not import ${file.name}. Supported: PNG, JSON, YAML, CHARX, BYAF cards.`);
+    return res.file_name;
+}
+
+export async function deleteCharacter(avatar, deleteChats = true) {
+    return post('/api/characters/delete', { avatar_url: avatar, delete_chats: deleteChats });
+}
+
+export async function setCharacterChat(avatar, chat) {
+    return post('/api/characters/merge-attributes', { avatar, chat }, { raw: true });
+}
+
+export function avatarThumb(avatar) {
+    return `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}`;
+}
+
+export function avatarFull(avatar) {
+    return `/characters/${encodeURIComponent(avatar)}`;
+}
+
+export function personaThumb(file) {
+    return `/thumbnail?type=persona&file=${encodeURIComponent(file)}`;
+}
+
+// ---- Chats ----------------------------------------------------------------
+
+export async function listChats(avatar) {
+    const res = await post('/api/characters/chats', { avatar_url: avatar });
+    if (!Array.isArray(res)) return [];
+    return res;
+}
+
+export async function getChat(char, fileName) {
+    const res = await post('/api/chats/get', {
+        ch_name: char.name,
+        file_name: fileName.replace(/\.jsonl$/, ''),
+        avatar_url: char.avatar,
+    });
+    return Array.isArray(res) ? res : [];
+}
+
+export async function saveChat(char, fileName, header, messages, force = false) {
+    const r = await post('/api/chats/save', {
+        ch_name: char.name,
+        file_name: fileName.replace(/\.jsonl$/, ''),
+        chat: [header, ...messages],
+        avatar_url: char.avatar,
+        force,
+    }, { raw: true });
+    if (!r.ok) {
+        let data = {};
+        try { data = await r.json(); } catch { /* ignore */ }
+        const err = new Error(data.error === 'integrity' ? 'integrity' : `Saving chat failed (${r.status})`);
+        err.integrity = data.error === 'integrity';
+        throw err;
+    }
+}
+
+export async function deleteChat(char, fileName) {
+    return post('/api/chats/delete', {
+        chatfile: fileName.endsWith('.jsonl') ? fileName : `${fileName}.jsonl`,
+        avatar_url: char.avatar,
+    }, { raw: true });
+}
+
+export async function renameChat(char, oldName, newName) {
+    return post('/api/chats/rename', {
+        avatar_url: char.avatar,
+        original_file: oldName.endsWith('.jsonl') ? oldName : `${oldName}.jsonl`,
+        renamed_file: newName.endsWith('.jsonl') ? newName : `${newName}.jsonl`,
+        is_group: false,
+    });
+}
+
+// ---- Personas -------------------------------------------------------------
+
+export async function listPersonaAvatars() {
+    const res = await post('/api/avatars/get');
+    return Array.isArray(res) ? res : [];
+}
+
+export async function uploadPersonaAvatar(fileOrBlob, overwriteName) {
+    const fd = new FormData();
+    fd.append('avatar', fileOrBlob, 'avatar.png');
+    if (overwriteName) fd.append('overwrite_name', overwriteName);
+    const res = await upload('/api/avatars/upload', fd);
+    return res.path;
+}
+
+// ---- World info -----------------------------------------------------------
+
+export async function getWorld(name) {
+    try { return await post('/api/worldinfo/get', { name }); } catch { return null; }
+}
+
+// ---- Models / generation --------------------------------------------------
+
+export async function listModels(conn) {
+    const body = {
+        chat_completion_source: conn.source,
+        custom_url: conn.customUrl,
+    };
+    const res = await post('/api/backends/chat-completions/status', body);
+    if (res?.error) throw new Error(res.error?.message || 'Could not reach the provider. Check the URL and key.');
+    const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+    return list.map(m => ({
+        id: m.id,
+        name: m.name || m.id,
+        context: m.context_length || null,
+        price: m.pricing ? Number(m.pricing.prompt) * 1e6 : null,
+    })).filter(m => m.id);
+}
+
+/**
+ * Streams (or not) a chat completion. Calls onDelta({text, reasoning}) as tokens arrive.
+ * Resolves to {text, reasoning}.
+ */
+export async function generate(body, { signal, onDelta } = {}) {
+    const r = await fetch('/api/backends/chat-completions/generate', {
+        method: 'POST',
+        headers: await headers(),
+        body: JSON.stringify(body),
+        signal,
+    });
+    if (!body.stream) {
+        const json = await r.json();
+        if (json?.error) throw new Error(describeError(json));
+        const choice = json?.choices?.[0];
+        const text = choice?.message?.content ?? choice?.text ?? '';
+        const reasoning = choice?.message?.reasoning ?? choice?.message?.reasoning_content ?? '';
+        if (!text && !reasoning) throw new Error('The model returned an empty reply.');
+        return { text, reasoning };
+    }
+    if (!r.ok || !r.body) {
+        let t = '';
+        try { t = await r.text(); } catch { /* ignore */ }
+        let parsed = null;
+        try { parsed = JSON.parse(t); } catch { /* ignore */ }
+        throw new Error(parsed ? describeError(parsed) : `Generation failed (${r.status}) ${t.slice(0, 200)}`);
+    }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let text = '';
+    let reasoning = '';
+    let firstChunk = true;
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        if (firstChunk && !buf.trimStart().startsWith('data:') && !buf.trimStart().startsWith(':') && buf.trim().startsWith('{')) {
+            // Upstream returned a plain JSON error instead of a stream.
+            firstChunk = false;
+        }
+        const lines = buf.split('\n');
+        buf = lines.pop();
+        for (const line of lines) {
+            const l = line.trim();
+            if (!l.startsWith('data:')) continue;
+            const data = l.slice(5).trim();
+            if (!data || data === '[DONE]') continue;
+            let j;
+            try { j = JSON.parse(data); } catch { continue; }
+            if (j.error) throw new Error(describeError(j));
+            const delta = j.choices?.[0]?.delta || {};
+            const t = delta.content ?? j.choices?.[0]?.text ?? '';
+            const rs = delta.reasoning ?? delta.reasoning_content ?? '';
+            if (t) text += t;
+            if (rs) reasoning += rs;
+            if (t || rs) onDelta?.({ text, reasoning });
+        }
+    }
+    const tail = buf.trim();
+    if (!text && !reasoning && tail.startsWith('{')) {
+        try { throw new Error(describeError(JSON.parse(tail))); } catch (e) { if (e instanceof Error && e.message) throw e; }
+    }
+    return { text, reasoning };
+}
+
+function describeError(j) {
+    const e = j?.error;
+    if (typeof e === 'string') return e;
+    const msg = e?.message || j?.message || 'Unknown error';
+    if (j?.quota_error) return 'Your API quota is used up: ' + msg;
+    return `The provider returned an error: ${msg}`;
+}

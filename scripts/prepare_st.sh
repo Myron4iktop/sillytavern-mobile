@@ -8,10 +8,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build"
 ST="$BUILD/st"
 ASSETS="$ROOT/android/app/src/main/assets"
-JNI="$ROOT/android/app/src/main/jniLibs/arm64-v8a"
+ABI="${ABI:-arm64-v8a}"
+case "$ABI" in arm64-v8a) TERMUX_ARCH=aarch64;; x86_64) TERMUX_ARCH=x86_64;; *) echo "bad ABI $ABI"; exit 1;; esac
+export TERMUX_ARCH
+JNI="$ROOT/android/app/src/main/jniLibs/$ABI"
 
 mkdir -p "$BUILD" "$ASSETS" "$JNI"
 
+if [ "${SKIP_ST:-0}" != "1" ]; then
 echo "== Fetching SillyTavern $ST_VERSION"
 rm -rf "$ST"
 git clone --depth 1 --branch "$ST_VERSION" https://github.com/SillyTavern/SillyTavern.git "$ST"
@@ -43,9 +47,12 @@ echo "== Zipping SillyTavern"
 rm -f "$ASSETS/st.zip"
 (cd "$ST" && zip -q -r -9 "$ASSETS/st.zip" .)
 
-echo "== Fetching Node.js runtime for Android"
+fi
+
+echo "== Fetching Node.js runtime for Android ($ABI)"
 python3 "$ROOT/scripts/fetch_termux_node.py" "$BUILD/termux"
-cp "$BUILD/termux/jniLibs/arm64-v8a/libnode.so" "$JNI/libnode.so"
+rm -rf "$ROOT/android/app/src/main/jniLibs"; mkdir -p "$JNI"
+cp "$BUILD/termux/jniLibs/$ABI/libnode.so" "$JNI/libnode.so"
 rm -f "$ASSETS/runtime.zip"
 (cd "$BUILD/termux/runtime" && zip -q -r -9 "$ASSETS/runtime.zip" .)
 

@@ -3,7 +3,7 @@
 dependencies and lay them out for the APK.
 
 Output:
-  <out>/jniLibs/arm64-v8a/libnode.so   the node executable (named .so so Android
+  <out>/jniLibs/<abi>/libnode.so        the node executable (named .so so Android
                                        installs it into the executable native lib dir)
   <out>/runtime/lib/*                   shared libraries node needs (loaded via LD_LIBRARY_PATH)
 """
@@ -19,7 +19,8 @@ MIRRORS = [
     "https://packages.termux.dev/apt/termux-main",
     "https://grimler.se/termux/termux-main",
 ]
-ARCH = "aarch64"
+ARCH = os.environ.get("TERMUX_ARCH", "aarch64")
+ABI = {"aarch64": "arm64-v8a", "x86_64": "x86_64"}[ARCH]
 ROOT_PKG = os.environ.get("TERMUX_NODE_PKG", "nodejs-lts")
 PREFIX = "data/data/com.termux/files/usr/"
 # Packages we never want (pulled in only for tooling, not for running node).
@@ -90,7 +91,7 @@ def extract_deb(data):
 def main():
     out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "build/termux")
     shutil.rmtree(out, ignore_errors=True)
-    jni = os.path.join(out, "jniLibs", "arm64-v8a")
+    jni = os.path.join(out, "jniLibs", ABI)
     lib = os.path.join(out, "runtime", "lib")
     os.makedirs(jni)
     os.makedirs(lib)
