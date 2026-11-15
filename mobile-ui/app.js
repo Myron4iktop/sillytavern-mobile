@@ -776,11 +776,33 @@ function toolsSheet() {
 async function chatsSheet() {
     const box = el('div', {}, el('h2', {}, 'Chats'), el('p', { class: 'hint' }, 'Loading…'));
     openSheet(box, { tall: true });
+    const importInput = el('input', { type: 'file', accept: '.jsonl,.json,application/json,application/jsonl,text/plain', multiple: true, hidden: true });
+    importInput.addEventListener('change', async () => {
+        const files = [...importInput.files];
+        importInput.value = '';
+        let last = null;
+        for (const f of files) {
+            try {
+                toast(`Importing ${f.name}…`);
+                const names = await api.importChat(S.char, currentPersona().name, f);
+                last = names.at(-1);
+            } catch (e) { toast(e.message, 5000); }
+        }
+        if (last) {
+            closeSheet(true);
+            await switchChat(last);
+            toast(files.length > 1 ? 'Chats imported. Showing the last one.' : 'Chat imported');
+        }
+    });
     let chats = await api.listChats(S.char.avatar);
     chats = chats.sort((a, b) => (Date.parse(b.last_mes) || 0) - (Date.parse(a.last_mes) || 0));
     box.textContent = '';
     box.append(el('h2', {}, `Chats with ${S.char.name}`),
-        el('button', { class: 'btn primary block', onclick: async () => { closeSheet(); await startNewChat(); } }, 'Start a new chat'),
+        el('div', { class: 'btn-row' },
+            el('button', { class: 'btn primary', onclick: async () => { closeSheet(); await startNewChat(); } }, 'New chat'),
+            el('button', { class: 'btn', onclick: () => importInput.click() }, 'Import chat')),
+        el('p', { class: 'hint', style: 'margin-top:10px' }, 'Import accepts SillyTavern .jsonl chats, plus .json exports from Agnai, CAI Tools, oobabooga, RisuAI and Kobold Lite.'),
+        importInput,
         el('h3', {}, `${chats.length} saved`));
     for (const c of chats) {
         const id = c.file_name.replace(/\.jsonl$/, '');

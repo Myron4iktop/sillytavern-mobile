@@ -14,7 +14,7 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 ## What's in the mobile view
 - Character grid with search and card import (PNG, JSON, YAML, CHARX, BYAF)
 - Chat with streaming, swipes (swipe the last reply sideways, or use the arrows), edit, delete, regenerate, continue, branch, and "write my reply"
-- Chat list per character: new, open, rename, delete
+- Chat list per character: new, import (.jsonl, plus .json from Agnai, CAI Tools, oobabooga, RisuAI, Kobold Lite), open, rename, delete
 - Personas: create, pick, edit
 - Presets: pick, adjust the common samplers, save
 - Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model)

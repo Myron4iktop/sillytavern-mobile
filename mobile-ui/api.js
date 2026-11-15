@@ -152,6 +152,22 @@ export async function saveChat(char, fileName, header, messages, force = false) 
     }
 }
 
+export async function importChat(char, userName, file) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext !== 'jsonl' && ext !== 'json') throw new Error(`${file.name}: choose a .jsonl (SillyTavern) or .json chat file.`);
+    const fd = new FormData();
+    fd.append('avatar', file);
+    fd.append('file_type', ext);
+    fd.append('avatar_url', char.avatar);
+    fd.append('character_name', char.name);
+    fd.append('user_name', userName);
+    const res = await upload('/api/chats/import', fd);
+    if (!res || res.error || !Array.isArray(res.fileNames) || !res.fileNames.length) {
+        throw new Error(`${file.name} isn't a chat format SillyTavern recognises.`);
+    }
+    return res.fileNames;
+}
+
 export async function deleteChat(char, fileName) {
     return post('/api/chats/delete', {
         chatfile: fileName.endsWith('.jsonl') ? fileName : `${fileName}.jsonl`,
