@@ -36,13 +36,19 @@ echo "$models" | grep -q '"id"' || fail "HTTPS request from the server failed"
 curl -s -b $J -H "X-CSRF-Token: $TOKEN" -H 'Content-Type: application/json' -d '{}' \
   http://127.0.0.1:18000/api/characters/all | head -c 200; echo
 
-sleep 8
+# Bring the app to the front again (first boot can leave the launcher on top) and give the UI time to load.
+adb shell input keyevent 82 || true
+adb shell am start -n $PKG/.MainActivity
+sleep 15
+adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -3
+adb logcat -d -s STWeb:* AndroidRuntime:* | tail -40
+adb logcat -d | grep -E "FATAL|chromium.*(Error|error)" | tail -20
 adb exec-out screencap -p > /tmp/screen.png
 python3 - <<'EOF'
 import base64, io
 from PIL import Image
 im = Image.open('/tmp/screen.png').convert('RGB')
-im = im.resize((im.width // 2, im.height // 2))
+im = im.resize((min(im.width, 540), int(im.height * min(im.width, 540) / im.width)))
 b = io.BytesIO(); im.save(b, 'JPEG', quality=70)
 s = base64.b64encode(b.getvalue()).decode()
 print("SCREENSHOT_B64_BEGIN")

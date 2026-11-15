@@ -54,6 +54,10 @@ class MainActivity : Activity() {
         }
         web.addJavascriptInterface(Bridge(), "AndroidBridge")
         web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                android.util.Log.i("STWeb", "page finished: $url")
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val url = req.url.toString()
                 if (url.startsWith(base) || url.startsWith("data:") || url.startsWith("blob:")) return false

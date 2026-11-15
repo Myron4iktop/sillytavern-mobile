@@ -81,6 +81,7 @@ jobs:
           disk-size: 6000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
+          profile: pixel_6
           script: bash scripts/smoke_test.sh out/test-x86_64.apk
 
   release:
