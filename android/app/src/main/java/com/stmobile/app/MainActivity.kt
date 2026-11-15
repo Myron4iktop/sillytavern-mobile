@@ -73,13 +73,15 @@ class MainActivity : Activity() {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
                 return try {
-                    val intent = params.createIntent().apply {
+                    // Build the intent ourselves with no MIME filter at all: Android has no
+                    // MIME type for .jsonl/.charx/.byaf, so any filter greys those files out.
+                    // The web page checks the file extension after picking.
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
                         if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
                             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                         }
-                        // Many pickers hide .json/.png when strict MIME filters are passed.
-                        type = "*/*"
                     }
                     startActivityForResult(intent, 42)
                     true
