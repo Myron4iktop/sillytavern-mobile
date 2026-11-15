@@ -22,3 +22,8 @@ patch('webpack.config.js',
 patch('src/server-main.js',
     'await webpackMiddleware.runWebpackCompiler({ pruneCache: true });',
     "if (process.env.ST_PREBUILT_LIB !== '1') await webpackMiddleware.runWebpackCompiler({ pruneCache: true });");
+
+// 3. Give the full UI a way back to the mobile view inside the app.
+patch('public/index.html',
+    '</body>',
+    '<script src="/mobile/full-ui-return.js"></script>\n</body>');

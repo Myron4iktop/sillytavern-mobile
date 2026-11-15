@@ -1,1 +1,83 @@
-<!doctype html><title>placeholder</title>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#1c1a26">
+    <title>SillyTavern</title>
+    <link rel="stylesheet" href="./fonts.css">
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <!-- Characters -->
+    <section id="screen-chars" class="screen" hidden>
+        <header class="bar">
+            <h1 class="bar-title">Characters</h1>
+            <button class="icon-btn" id="btn-open-settings" aria-label="Settings">
+                <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+            </button>
+        </header>
+        <div class="search-row">
+            <input type="search" id="char-search" placeholder="Search characters" autocomplete="off">
+        </div>
+        <div id="conn-banner" class="banner" hidden>
+            <span>Connect a model to start chatting.</span>
+            <button class="btn small" id="btn-banner-connect">Set up connection</button>
+        </div>
+        <div id="char-grid" class="char-grid"></div>
+        <div id="char-empty" class="empty" hidden>
+            <p class="empty-title">No characters yet</p>
+            <p>Import a character card (PNG or JSON) to get started.</p>
+        </div>
+        <button class="fab" id="btn-import" aria-label="Import character">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Import</span>
+        </button>
+        <input type="file" id="import-input" accept=".png,.json,.yaml,.yml,.charx,.byaf,image/png,application/json" multiple hidden>
+    </section>
+
+    <!-- Chat -->
+    <section id="screen-chat" class="screen" hidden>
+        <header class="bar chat-bar">
+            <button class="icon-btn" id="btn-back" aria-label="Back to characters">
+                <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <button class="chat-who" id="btn-char-info">
+                <img id="chat-avatar" alt="">
+                <span class="chat-who-text">
+                    <span id="chat-name"></span>
+                    <span id="chat-sub"></span>
+                </span>
+            </button>
+            <button class="icon-btn" id="btn-chats" aria-label="Chats">
+                <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>
+            </button>
+            <button class="icon-btn" id="btn-chat-settings" aria-label="Settings">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/></svg>
+            </button>
+        </header>
+        <div id="messages" class="messages"></div>
+        <footer class="composer">
+            <button class="icon-btn" id="btn-tools" aria-label="More actions">
+                <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send"></textarea>
+            <button class="send" id="btn-send" aria-label="Send">
+                <svg class="i-send" viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                <svg class="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+            </button>
+        </footer>
+    </section>
+
+    <!-- Bottom sheets & dialogs live here -->
+    <div id="scrim" class="scrim" hidden></div>
+    <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true">
+        <div class="sheet-top"><div class="sheet-grip"></div>
+            <button class="icon-btn sheet-close" id="sheet-close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <div id="sheet-body" class="sheet-body"></div>
+    </div>
+    <div id="toast" class="toast" hidden></div>
+
+    <script type="module" src="./app.js"></script>
+</body>
+</html>

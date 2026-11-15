@@ -1,0 +1,1265 @@
+import { DOMPurify, showdown } from '/lib.js';
+import * as api from './api.js';
+import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
+
+const $ = (s, root = document) => root.querySelector(s);
+const el = (tag, props = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+        if (k === 'class') n.className = v;
+        else if (k === 'html') n.innerHTML = v;
+        else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+        else if (v !== undefined && v !== null && v !== false) n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) n.append(kid);
+    return n;
+};
+const icon = (d) => {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.innerHTML = d;
+    return s;
+};
+const ICONS = {
+    left: '<path d="M15 18l-6-6 6-6"/>',
+    right: '<path d="M9 18l6-6-6-6"/>',
+    more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+    check: '<path d="M5 12l5 5 9-10"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    redo: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',
+    play: '<path d="M7 5v14l11-7L7 5Z"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
+    branch: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/>',
+};
+
+// ------------------------------------------------------------------------
+// State
+// ------------------------------------------------------------------------
+const S = {
+    settings: null,
+    presets: [],
+    worldNames: [],
+    chars: [],
+    secrets: {},
+    char: null,
+    chatFile: null,
+    header: null,
+    messages: [],
+    busy: false,
+    abort: null,
+    personaFiles: [],
+};
+
+const oai = () => (S.settings.oai_settings ??= {});
+const pu = () => (S.settings.power_user ??= {});
+
+function toast(msg, ms = 2600) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function persistSettings() {
+    clearTimeout(persistSettings._t);
+    persistSettings._t = setTimeout(() => api.saveSettings(S.settings), 400);
+}
+
+// ------------------------------------------------------------------------
+// Connection helpers
+// ------------------------------------------------------------------------
+function conn() {
+    const o = oai();
+    const source = o.chat_completion_source === 'custom' ? 'custom' : 'openrouter';
+    return {
+        source,
+        customUrl: (o.custom_url || '').trim().replace(/\/+$/, ''),
+        model: source === 'custom' ? o.custom_model : o.openrouter_model,
+    };
+}
+
+function hasKey(source) {
+    const k = api.SECRET[source];
+    return Array.isArray(S.secrets[k]) ? S.secrets[k].length > 0 : !!S.secrets[k];
+}
+
+function isConnected() {
+    const c = conn();
+    if (oai().chat_completion_source !== 'openrouter' && oai().chat_completion_source !== 'custom') return false;
+    if (!c.model || c.model === 'OR_Website') return false;
+    if (c.source === 'custom' && !c.customUrl) return false;
+    if (c.source === 'openrouter' && !hasKey('openrouter')) return false;
+    return true;
+}
+
+function modelLabel() {
+    const c = conn();
+    if (!isConnected()) return 'Not connected';
+    return c.model.split('/').pop();
+}
+
+// ------------------------------------------------------------------------
+// Persona helpers
+// ------------------------------------------------------------------------
+function currentPersona() {
+    const file = S.settings.user_avatar;
+    const name = pu().personas?.[file] || S.settings.username || 'User';
+    const desc = pu().persona_descriptions?.[file]?.description ?? pu().persona_description ?? '';
+    return { file, name, description: desc };
+}
+
+// ------------------------------------------------------------------------
+// Routing (hash based, so Android back works naturally)
+// ------------------------------------------------------------------------
+function show(screen) {
+    for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== screen;
+}
+
+async function route() {
+    const h = location.hash;
+    closeSheet(true);
+    if (h.startsWith('#/chat/')) {
+        const avatar = decodeURIComponent(h.slice(7));
+        if (!S.char || S.char.avatar !== avatar) {
+            const ok = await openCharacter(avatar);
+            if (!ok) { location.replace('#/'); return; }
+        }
+        show('screen-chat');
+        scrollToEnd();
+    } else {
+        show('screen-chars');
+        renderChars();
+    }
+}
+
+window.stmBack = () => {
+    if (!$('#sheet').hidden) { closeSheet(); return true; }
+    if (location.hash.startsWith('#/chat/')) { history.back(); return true; }
+    return false;
+};
+
+// ------------------------------------------------------------------------
+// Characters screen
+// ------------------------------------------------------------------------
+function renderChars() {
+    const q = $('#char-search').value.trim().toLowerCase();
+    const grid = $('#char-grid');
+    grid.textContent = '';
+    const list = S.chars
+        .filter(c => !q || c.name.toLowerCase().includes(q) || (c.tags || []).join(' ').toLowerCase().includes(q))
+        .sort((a, b) => (Number(b.date_last_chat) || 0) - (Number(a.date_last_chat) || 0) || a.name.localeCompare(b.name));
+    $('#char-empty').hidden = S.chars.length > 0;
+    $('#conn-banner').hidden = isConnected();
+    for (const c of list) {
+        const blurb = (c.creator_notes || c.data?.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 90);
+        grid.append(el('button', { class: 'char-card', onclick: () => { location.hash = '#/chat/' + encodeURIComponent(c.avatar); } },
+            el('img', { src: api.avatarThumb(c.avatar), alt: '', loading: 'lazy' }),
+            el('div', { class: 'cap' }, el('b', {}, c.name), el('span', {}, blurb))));
+    }
+}
+
+async function refreshChars() {
+    S.chars = await api.listCharacters();
+    renderChars();
+}
+
+async function importFiles(files) {
+    let ok = 0;
+    for (const f of files) {
+        try {
+            toast(`Importing ${f.name}…`);
+            await api.importCharacter(f);
+            ok++;
+        } catch (e) {
+            toast(e.message, 4500);
+        }
+    }
+    if (ok) {
+        await refreshChars();
+        toast(ok === 1 ? 'Character imported' : `${ok} characters imported`);
+    }
+}
+
+// ------------------------------------------------------------------------
+// Chat loading / saving
+// ------------------------------------------------------------------------
+function chatTimestamp(d = new Date()) {
+    const p = (n, l = 2) => String(n).padStart(l, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}@${p(d.getHours())}h${p(d.getMinutes())}m${p(d.getSeconds())}s${p(d.getMilliseconds(), 3)}ms`;
+}
+const nowIso = () => new Date().toISOString();
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+}));
+
+function greetingMessage(char) {
+    const ctx = { charName: char.name, userName: currentPersona().name, char };
+    const greetings = [char.first_mes, ...(char.data?.alternate_greetings || [])].filter(g => g && g.trim());
+    if (!greetings.length) return null;
+    const swipes = greetings.map(g => substitute(g, ctx));
+    return {
+        name: char.name, is_user: false, is_system: false, send_date: nowIso(),
+        mes: swipes[0], extra: {}, swipe_id: 0, swipes,
+        swipe_info: swipes.map(() => ({ send_date: nowIso(), extra: {} })),
+    };
+}
+
+async function openCharacter(avatar) {
+    try {
+        const char = await api.getCharacter(avatar);
+        if (!char?.name) throw new Error('Character not found');
+        S.char = char;
+        let file = char.chat;
+        let msgs = file ? await api.getChat(char, file) : [];
+        if (!file || !msgs.length) {
+            await startNewChat(false);
+        } else {
+            S.chatFile = file.replace(/\.jsonl$/, '');
+            ({ header: S.header, messages: S.messages } = splitChat(msgs));
+        }
+        renderChatHeader();
+        renderMessages();
+        return true;
+    } catch (e) {
+        toast('Could not open character: ' + e.message, 4000);
+        return false;
+    }
+}
+
+async function startNewChat(render = true) {
+    const char = S.char;
+    S.chatFile = `${char.name} - ${chatTimestamp()}`;
+    S.header = {
+        user_name: 'unused', character_name: 'unused', create_date: chatTimestamp(),
+        chat_metadata: { integrity: uuid() },
+    };
+    const g = greetingMessage(char);
+    S.messages = g ? [g] : [];
+    await saveChatNow();
+    await api.setCharacterChat(char.avatar, S.chatFile);
+    char.chat = S.chatFile;
+    if (render) { renderChatHeader(); renderMessages(); }
+}
+
+async function switchChat(fileName) {
+    const name = fileName.replace(/\.jsonl$/, '');
+    const msgs = await api.getChat(S.char, name);
+    S.chatFile = name;
+    ({ header: S.header, messages: S.messages } = splitChat(msgs));
+    await api.setCharacterChat(S.char.avatar, name);
+    S.char.chat = name;
+    renderChatHeader();
+    renderMessages();
+}
+
+function splitChat(msgs) {
+    const hasHeader = msgs[0] && !('mes' in msgs[0]);
+    const header = hasHeader ? msgs[0] : { user_name: 'unused', character_name: 'unused', chat_metadata: {} };
+    header.chat_metadata ??= {};
+    return { header, messages: hasHeader ? msgs.slice(1) : msgs };
+}
+
+let saveTimer = null;
+function saveChatSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveChatNow, 500);
+}
+
+async function saveChatNow(force = false) {
+    clearTimeout(saveTimer);
+    if (!S.char || !S.chatFile) return;
+    try {
+        await api.saveChat(S.char, S.chatFile, S.header, S.messages, force);
+        S.char.date_last_chat = Date.now();
+        const listed = S.chars.find(c => c.avatar === S.char.avatar);
+        if (listed) listed.date_last_chat = Date.now();
+    } catch (e) {
+        if (e.integrity) {
+            openSheet(el('div', {},
+                el('h2', {}, 'This chat was changed elsewhere'),
+                el('p', { class: 'hint' }, 'The chat file was modified outside this screen (for example in the full SillyTavern UI). Reload it to get the latest version, or overwrite it with what you see here.'),
+                el('div', { class: 'btn-row' },
+                    el('button', { class: 'btn', onclick: async () => { closeSheet(); await switchChat(S.chatFile); } }, 'Reload chat'),
+                    el('button', { class: 'btn danger', onclick: () => { closeSheet(); saveChatNow(true); } }, 'Overwrite'))));
+        } else {
+            toast(e.message, 4000);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------
+// Chat rendering
+// ------------------------------------------------------------------------
+const md = new showdown.Converter({
+    simpleLineBreaks: true, strikethrough: true, tables: true, openLinksInNewWindow: true,
+    literalMidWordUnderscores: true, underline: false, emoji: false, disableForced4SpacesIndentedSublists: true,
+});
+
+function renderText(text) {
+    let src = String(text ?? '');
+    let html = md.makeHtml(src);
+    // Colour "dialogue" like SillyTavern does (outside of tags).
+    html = html.replace(/(^|>)([^<]*)/g, (m, a, txt) => a + txt.replace(/(&quot;|"|“)([^"“”<]*?)(&quot;|"|”)/g, '<q>$1$2$3</q>'));
+    return DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'script', 'iframe', 'form'], ADD_TAGS: ['q'] });
+}
+
+function renderChatHeader() {
+    $('#chat-avatar').src = api.avatarThumb(S.char.avatar);
+    $('#chat-name').textContent = S.char.name;
+    $('#chat-sub').textContent = `${modelLabel()} · ${currentPersona().name}`;
+}
+
+function lastCharIndex() {
+    for (let i = S.messages.length - 1; i >= 0; i--) if (!S.messages[i].is_user && !S.messages[i].is_system) return i;
+    return -1;
+}
+
+function renderMessages() {
+    const box = $('#messages');
+    box.textContent = '';
+    S.messages.forEach((m, i) => box.append(messageNode(m, i)));
+    scrollToEnd();
+}
+
+function rerenderMessage(i) {
+    const node = document.querySelector(`.msg[data-i="${i}"]`);
+    if (node) node.replaceWith(messageNode(S.messages[i], i));
+}
+
+function messageNode(m, i) {
+    if (m.is_system) return el('div', { class: 'msg sys', 'data-i': i });
+    const isLast = i === S.messages.length - 1;
+    const node = el('div', { class: `msg ${m.is_user ? 'user' : 'char'}`, 'data-i': i });
+    const avatarSrc = m.is_user
+        ? (m.force_avatar ? '/' + m.force_avatar.replace(/^\//, '') : api.personaThumb(S.settings.user_avatar))
+        : api.avatarThumb(S.char.avatar);
+    const head = el('div', { class: 'msg-head' }, el('img', { src: avatarSrc, alt: '' }), el('b', {}, m.name));
+    const body = el('div', { class: 'msg-body' });
+    const wrap = el('div', { class: 'msg-wrap', style: m.is_user ? '' : 'width:100%' }, head);
+    const reasoning = m.extra?.reasoning;
+    if (!m.is_user && reasoning) {
+        wrap.append(el('details', { class: 'thinking' }, el('summary', {}, 'Thinking'), el('div', {}, reasoning)));
+    }
+    body.innerHTML = renderText(m.mes);
+    wrap.append(body);
+    node.append(wrap);
+
+    body.addEventListener('click', (ev) => {
+        if (ev.target.closest('a')) return;
+        if (S.busy) return;
+        messageActions(i);
+    });
+
+    if (!m.is_user && isLast) {
+        const count = Array.isArray(m.swipes) ? m.swipes.length : 1;
+        const id = (m.swipe_id ?? 0) + 1;
+        const bar = el('div', { class: 'swipe-bar' },
+            el('button', { 'aria-label': 'Previous version', onclick: () => swipe(-1), disabled: id <= 1 || undefined }, icon(ICONS.left)),
+            el('span', { class: 'swipe-count' }, `${id}/${count}`),
+            el('button', { 'aria-label': 'Next version', onclick: () => swipe(1) }, icon(ICONS.right)),
+            el('span', { class: 'spacer' }),
+            el('button', { 'aria-label': 'Message actions', onclick: () => messageActions(i) }, icon(ICONS.more)));
+        wrap.append(bar);
+        attachSwipeGesture(body);
+    }
+    return node;
+}
+
+function attachSwipeGesture(body) {
+    let x0 = null; let y0 = null; let dx = 0; let locked = null;
+    body.addEventListener('touchstart', (e) => {
+        if (S.busy || e.touches.length !== 1) return;
+        x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; locked = null;
+    }, { passive: true });
+    body.addEventListener('touchmove', (e) => {
+        if (x0 === null) return;
+        const mx = e.touches[0].clientX - x0;
+        const my = e.touches[0].clientY - y0;
+        if (locked === null && (Math.abs(mx) > 12 || Math.abs(my) > 12)) locked = Math.abs(mx) > Math.abs(my) * 1.4 ? 'x' : 'y';
+        if (locked !== 'x') return;
+        dx = mx;
+        body.closest('.msg')?.classList.add('dragging');
+        body.style.transform = `translateX(${dx * 0.6}px)`;
+        body.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 500));
+    }, { passive: true });
+    const end = () => {
+        if (x0 === null) return;
+        body.closest('.msg')?.classList.remove('dragging');
+        body.style.transform = '';
+        body.style.opacity = '';
+        if (locked === 'x' && Math.abs(dx) > 70) swipe(dx < 0 ? 1 : -1);
+        x0 = null;
+    };
+    body.addEventListener('touchend', end);
+    body.addEventListener('touchcancel', end);
+}
+
+function scrollToEnd() {
+    const box = $('#messages');
+    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+}
+
+function nearBottom() {
+    const box = $('#messages');
+    return box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+}
+
+// ------------------------------------------------------------------------
+// Generation
+// ------------------------------------------------------------------------
+async function loadWorldBooks() {
+    const names = new Set(S.settings.world_info_settings?.world_info?.globalSelect || []);
+    const charBook = S.char.data?.extensions?.world;
+    if (charBook) names.add(charBook);
+    const books = [];
+    for (const n of names) {
+        const b = await api.getWorld(n);
+        if (b) books.push(b);
+    }
+    if (S.char.data?.character_book?.entries && !charBook) {
+        // Embedded book that was never imported: convert the V2 card format on the fly.
+        const entries = {};
+        S.char.data.character_book.entries.forEach((e, idx) => {
+            entries[idx] = {
+                key: e.keys || [], keysecondary: e.secondary_keys || [], content: e.content, constant: !!e.constant,
+                selective: !!e.selective, order: e.insertion_order ?? 100, disable: e.enabled === false,
+                position: e.position === 'before_char' ? 0 : 1,
+            };
+        });
+        books.push({ entries });
+    }
+    return books;
+}
+
+function generationBody(messages) {
+    const o = oai();
+    const c = conn();
+    const body = {
+        messages,
+        model: c.model,
+        chat_completion_source: c.source,
+        temperature: Number(o.temp_openai ?? 1),
+        frequency_penalty: Number(o.freq_pen_openai ?? 0),
+        presence_penalty: Number(o.pres_pen_openai ?? 0),
+        top_p: Number(o.top_p_openai ?? 1),
+        max_tokens: Number(o.openai_max_tokens ?? 300),
+        stream: o.stream_openai !== false,
+        include_reasoning: !!o.show_thoughts,
+    };
+    if (Number(o.top_k_openai) > 0) body.top_k = Number(o.top_k_openai);
+    if (o.reasoning_effort && o.reasoning_effort !== 'auto') body.reasoning_effort = o.reasoning_effort;
+    if (Number(o.seed) >= 0) body.seed = Number(o.seed);
+    if (c.source === 'openrouter') {
+        if (Number(o.min_p_openai) > 0) body.min_p = Number(o.min_p_openai);
+        if (Number(o.top_a_openai) > 0) body.top_a = Number(o.top_a_openai);
+        if (Number(o.repetition_penalty_openai) && Number(o.repetition_penalty_openai) !== 1) body.repetition_penalty = Number(o.repetition_penalty_openai);
+        if (Array.isArray(o.openrouter_providers) && o.openrouter_providers.length) {
+            body.provider = o.openrouter_providers;
+            body.allow_fallbacks = o.openrouter_allow_fallbacks ?? true;
+        }
+        body.middleout = o.openrouter_middleout || 'auto';
+    } else {
+        body.custom_url = c.customUrl;
+        body.custom_include_body = o.custom_include_body || '';
+        body.custom_exclude_body = o.custom_exclude_body || '';
+        body.custom_include_headers = o.custom_include_headers || '';
+        if (o.custom_prompt_post_processing) body.custom_prompt_post_processing = o.custom_prompt_post_processing;
+    }
+    return body;
+}
+
+/**
+ * mode: 'normal' (new reply), 'swipe' (new version of last reply), 'regenerate' (replace current version),
+ *       'continue' (extend last reply), 'impersonate' (write a user message into the input box)
+ */
+async function generate(mode = 'normal') {
+    if (S.busy) return;
+    if (!isConnected()) { openSettings('connection'); toast('Set up a connection first'); return; }
+    const persona = currentPersona();
+    const history = S.messages.filter(m => !m.is_system);
+    let target = null;
+    let base = '';
+    let promptHistory = history;
+
+    if (mode === 'swipe' || mode === 'regenerate') {
+        const li = lastCharIndex();
+        if (li !== S.messages.length - 1) return generate('normal');
+        target = S.messages[li];
+        promptHistory = S.messages.slice(0, li).filter(m => !m.is_system);
+    } else if (mode === 'continue') {
+        const li = lastCharIndex();
+        if (li !== S.messages.length - 1) return generate('normal');
+        target = S.messages[li];
+        base = target.mes;
+    }
+
+    const books = await loadWorldBooks().catch(() => []);
+    const wi = activateWorldInfo(books, promptHistory, { charName: S.char.name, userName: persona.name, char: S.char },
+        S.settings.world_info_settings || {});
+    let messages = buildPrompt({
+        oai: oai(), powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
+        persona: persona.description, wi, impersonate: mode === 'impersonate', model: conn().model,
+    });
+    if (mode === 'continue') {
+        messages.push({ role: 'system', content: substitute(oai().continue_nudge_prompt || '[Continue your last message without repeating its original content.]', { charName: S.char.name, userName: persona.name, char: S.char }) });
+    }
+
+    // Prepare the message we stream into.
+    const started = nowIso();
+    if (mode === 'normal') {
+        target = {
+            name: S.char.name, is_user: false, is_system: false, send_date: started, mes: '',
+            extra: { api: 'openai', model: conn().model }, swipe_id: 0, swipes: [''],
+            swipe_info: [{ send_date: started, gen_started: started, extra: {} }],
+        };
+        S.messages.push(target);
+    } else if (mode === 'swipe') {
+        target.swipes ??= [target.mes];
+        target.swipe_info ??= target.swipes.map(() => ({ send_date: target.send_date, extra: {} }));
+        target.swipes.push('');
+        target.swipe_info.push({ send_date: started, gen_started: started, extra: {} });
+        target.swipe_id = target.swipes.length - 1;
+        target.mes = '';
+        target.extra = { ...(target.extra || {}), reasoning: '' };
+    } else if (mode === 'regenerate') {
+        target.mes = '';
+        target.extra = { ...(target.extra || {}), reasoning: '' };
+    }
+
+    setBusy(true);
+    const ctrl = new AbortController();
+    S.abort = ctrl;
+    const idx = target ? S.messages.indexOf(target) : -1;
+    if (mode === 'normal') $('#messages').append(messageNode(target, idx));
+    else if (target) rerenderMessage(idx);
+    let bodyNode = target ? document.querySelector(`.msg[data-i="${idx}"] .msg-body`) : null;
+    if (bodyNode && !base) bodyNode.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
+    scrollToEnd();
+
+    let result = { text: '', reasoning: '' };
+    let error = null;
+    let lastPaint = 0;
+    try {
+        result = await api.generate(generationBody(messages), {
+            signal: ctrl.signal,
+            onDelta: ({ text, reasoning }) => {
+                result = { text, reasoning };
+                if (mode === 'impersonate') { $('#input').value = text; autoGrow(); return; }
+                const now = performance.now();
+                if (now - lastPaint < 60) return;
+                lastPaint = now;
+                const stick = nearBottom();
+                target.mes = base + text;
+                if (reasoning) target.extra.reasoning = reasoning;
+                bodyNode = document.querySelector(`.msg[data-i="${idx}"] .msg-body`);
+                if (bodyNode) {
+                    bodyNode.innerHTML = renderText(target.mes);
+                    bodyNode.classList.add('caret');
+                }
+                if (reasoning && !text) {
+                    const th = document.querySelector(`.msg[data-i="${idx}"] .thinking div`);
+                    if (th) th.textContent = reasoning; else rerenderMessage(idx);
+                }
+                if (stick) scrollToEnd();
+            },
+        });
+    } catch (e) {
+        if (e.name !== 'AbortError') error = e;
+    }
+
+    setBusy(false);
+    S.abort = null;
+    const finished = nowIso();
+    if (mode === 'impersonate') {
+        if (result.text) { $('#input').value = result.text.trim(); autoGrow(); }
+        if (error) toast(error.message, 5000);
+        return;
+    }
+
+    let text = result.text || '';
+    if (mode !== 'continue') text = text.replace(/^\s+/, '');
+    target.mes = (base + text).replace(/\s+$/, '');
+    if (result.reasoning) target.extra.reasoning = result.reasoning;
+
+    if (!target.mes && !error && mode !== 'continue') error = new Error('The model returned an empty reply.');
+
+    if (error && !target.mes) {
+        // Undo the empty placeholder.
+        if (mode === 'normal') S.messages.splice(idx, 1);
+        else if (mode === 'swipe') {
+            target.swipes.pop(); target.swipe_info.pop();
+            target.swipe_id = target.swipes.length - 1;
+            target.mes = target.swipes[target.swipe_id];
+        }
+        renderMessages();
+        $('#messages').append(el('div', { class: 'msg-error' }, error.message));
+        scrollToEnd();
+        if (mode === 'regenerate') saveChatSoon();
+        return;
+    }
+
+    if (Array.isArray(target.swipes)) {
+        target.swipes[target.swipe_id ?? 0] = target.mes;
+        const info = target.swipe_info?.[target.swipe_id ?? 0];
+        if (info) { info.gen_finished = finished; info.extra = { ...(info.extra || {}), reasoning: target.extra.reasoning || undefined, model: conn().model }; }
+    }
+    target.gen_finished = finished;
+    target.extra.model = conn().model;
+    target.extra.api = 'openai';
+    rerenderMessage(idx);
+    if (error) $('#messages').append(el('div', { class: 'msg-error' }, error.message));
+    scrollToEnd();
+    await saveChatNow();
+}
+
+function setBusy(b) {
+    S.busy = b;
+    $('#btn-send').classList.toggle('busy', b);
+    $('#btn-send').setAttribute('aria-label', b ? 'Stop' : 'Send');
+    if (!b) document.querySelectorAll('.caret').forEach(n => n.classList.remove('caret'));
+}
+
+async function send() {
+    if (S.busy) { S.abort?.abort(); return; }
+    const input = $('#input');
+    const text = input.value.trim();
+    document.querySelectorAll('.msg-error').forEach(n => n.remove());
+    if (text) {
+        const persona = currentPersona();
+        S.messages.push({
+            name: persona.name, is_user: true, is_system: false, send_date: nowIso(), mes: text, extra: {},
+            force_avatar: persona.file ? `User Avatars/${persona.file}` : undefined,
+        });
+        input.value = '';
+        autoGrow();
+        renderMessages();
+        saveChatSoon();
+    } else if (!S.messages.length || !S.messages.at(-1).is_user) {
+        // Empty send on a character message: ask for another reply.
+        if (!S.messages.length) return;
+    }
+    await generate('normal');
+}
+
+function swipe(dir) {
+    if (S.busy) return;
+    const i = S.messages.length - 1;
+    const m = S.messages[i];
+    if (!m || m.is_user) return;
+    m.swipes ??= [m.mes];
+    const cur = m.swipe_id ?? 0;
+    const next = cur + dir;
+    if (next < 0) return;
+    if (next >= m.swipes.length) {
+        // Past the last version: generate a new one (a greeting with no history just cycles).
+        if (i === 0) return;
+        generate('swipe');
+        return;
+    }
+    m.swipes[cur] = m.mes;
+    m.swipe_id = next;
+    m.mes = m.swipes[next];
+    const info = m.swipe_info?.[next];
+    m.extra = { ...(m.extra || {}), reasoning: info?.extra?.reasoning || '' };
+    rerenderMessage(i);
+    saveChatSoon();
+}
+
+function autoGrow() {
+    const t = $('#input');
+    t.style.height = 'auto';
+    t.style.height = Math.min(t.scrollHeight + 2, window.innerHeight * 0.4) + 'px';
+}
+
+// ------------------------------------------------------------------------
+// Sheets
+// ------------------------------------------------------------------------
+function openSheet(content, { tall = false } = {}) {
+    const body = $('#sheet-body');
+    body.textContent = '';
+    body.append(content);
+    $('#sheet').classList.toggle('tall', tall);
+    $('#sheet').hidden = false;
+    $('#scrim').hidden = false;
+    body.scrollTop = 0;
+}
+
+function closeSheet(silent = false) {
+    if ($('#sheet').hidden) return;
+    $('#sheet').hidden = true;
+    $('#scrim').hidden = true;
+    if (!silent && S.char && location.hash.startsWith('#/chat/')) renderChatHeader();
+    if (!silent && location.hash.startsWith('#/') && !location.hash.startsWith('#/chat/')) renderChars();
+}
+
+function actionItem(iconName, label, fn, cls = '') {
+    return el('button', { class: `list-item ${cls}`, onclick: () => { closeSheet(true); fn(); } }, icon(ICONS[iconName]), el('span', { class: 'li-main' }, label));
+}
+
+function messageActions(i) {
+    const m = S.messages[i];
+    const isLast = i === S.messages.length - 1;
+    const items = [
+        actionItem('edit', 'Edit', () => editMessage(i)),
+        actionItem('copy', 'Copy text', async () => {
+            try { await navigator.clipboard.writeText(m.mes); toast('Copied'); } catch { toast('Copy failed'); }
+        }),
+    ];
+    if (!m.is_user && isLast && i > 0) {
+        items.push(actionItem('redo', 'Regenerate', () => generate('regenerate')));
+        items.push(actionItem('play', 'Continue', () => generate('continue')));
+    }
+    if (!isLast) items.push(actionItem('branch', 'Start a new chat from here', () => branchFrom(i)));
+    items.push(actionItem('trash', 'Delete message', () => {
+        S.messages.splice(i, 1); renderMessages(); saveChatSoon();
+    }, 'danger'));
+    if (!isLast) items.push(actionItem('trash', 'Delete this and everything after', () => {
+        S.messages.splice(i); renderMessages(); saveChatSoon();
+    }, 'danger'));
+    openSheet(el('div', { class: 'action-list' }, ...items));
+}
+
+async function branchFrom(i) {
+    const keep = S.messages.slice(0, i + 1).map(m => structuredClone(m));
+    const oldName = S.chatFile;
+    S.chatFile = `Branch #${i + 1} - ${chatTimestamp()}`;
+    S.header = { ...structuredClone(S.header), create_date: chatTimestamp() };
+    S.header.chat_metadata = { ...(S.header.chat_metadata || {}), integrity: uuid(), main_chat: oldName };
+    S.messages = keep;
+    await saveChatNow();
+    await api.setCharacterChat(S.char.avatar, S.chatFile);
+    S.char.chat = S.chatFile;
+    renderChatHeader(); renderMessages();
+    toast('Started a branch');
+}
+
+function editMessage(i) {
+    const m = S.messages[i];
+    const ta = el('textarea', { rows: 10 });
+    ta.value = m.mes;
+    openSheet(el('div', {},
+        el('h2', {}, m.is_user ? 'Edit your message' : `Edit ${m.name}'s message`),
+        el('label', { class: 'field' }, ta),
+        el('div', { class: 'btn-row' },
+            el('button', { class: 'btn', onclick: () => closeSheet() }, 'Cancel'),
+            el('button', {
+                class: 'btn primary', onclick: () => {
+                    m.mes = ta.value;
+                    if (Array.isArray(m.swipes)) m.swipes[m.swipe_id ?? 0] = m.mes;
+                    closeSheet(); rerenderMessage(i); saveChatSoon();
+                },
+            }, 'Save'))), { tall: true });
+    setTimeout(() => ta.focus(), 50);
+}
+
+function toolsSheet() {
+    const items = [
+        actionItem('user', 'Write my reply for me', () => generate('impersonate')),
+    ];
+    const li = lastCharIndex();
+    if (li === S.messages.length - 1 && li > 0) {
+        items.push(actionItem('redo', 'Regenerate last reply', () => generate('regenerate')));
+        items.push(actionItem('play', 'Continue last reply', () => generate('continue')));
+    } else if (S.messages.length && S.messages.at(-1).is_user) {
+        items.push(actionItem('play', 'Get a reply', () => generate('normal')));
+    }
+    items.push(actionItem('plus', 'New chat', () => startNewChat()));
+    items.push(actionItem('chat', 'All chats with ' + S.char.name, () => chatsSheet()));
+    openSheet(el('div', { class: 'action-list' }, ...items));
+}
+
+async function chatsSheet() {
+    const box = el('div', {}, el('h2', {}, 'Chats'), el('p', { class: 'hint' }, 'Loading…'));
+    openSheet(box, { tall: true });
+    let chats = await api.listChats(S.char.avatar);
+    chats = chats.sort((a, b) => (Date.parse(b.last_mes) || 0) - (Date.parse(a.last_mes) || 0));
+    box.textContent = '';
+    box.append(el('h2', {}, `Chats with ${S.char.name}`),
+        el('button', { class: 'btn primary block', onclick: async () => { closeSheet(); await startNewChat(); } }, 'Start a new chat'),
+        el('h3', {}, `${chats.length} saved`));
+    for (const c of chats) {
+        const id = c.file_name.replace(/\.jsonl$/, '');
+        const current = id === S.chatFile;
+        const row = el('div', { class: 'list-item' },
+            el('button', {
+                class: 'li-main', style: 'border:0;background:none;text-align:left;padding:0',
+                onclick: async () => { closeSheet(); await switchChat(id); },
+            }, el('b', {}, id), el('span', {}, `${c.chat_items ?? '?'} messages · ${(c.mes || '').replace(/\s+/g, ' ').slice(0, 80)}`)),
+            current ? el('span', { class: 'check' }, icon(ICONS.check)) : null,
+            el('button', { class: 'icon-btn', 'aria-label': 'Chat options', onclick: () => chatOptions(id) }, icon(ICONS.more)));
+        box.append(row);
+    }
+}
+
+function chatOptions(id) {
+    const nameInput = el('input', { value: id });
+    openSheet(el('div', {},
+        el('h2', {}, 'Chat options'),
+        el('label', { class: 'field' }, el('span', {}, 'Name'), nameInput),
+        el('div', { class: 'btn-row' },
+            el('button', {
+                class: 'btn', onclick: async () => {
+                    const n = nameInput.value.trim();
+                    if (!n || n === id) return;
+                    try {
+                        await api.renameChat(S.char, id, n);
+                        if (S.chatFile === id) { S.chatFile = n; await api.setCharacterChat(S.char.avatar, n); }
+                        toast('Chat renamed'); chatsSheet();
+                    } catch (e) { toast(e.message); }
+                },
+            }, 'Rename'),
+            el('button', {
+                class: 'btn danger', onclick: async (ev) => {
+                    if (!confirmTwice(ev.currentTarget, 'Tap again to delete')) return;
+                    await api.deleteChat(S.char, id);
+                    if (S.chatFile === id) await startNewChat();
+                    toast('Chat deleted'); chatsSheet();
+                },
+            }, 'Delete'))));
+}
+
+function confirmTwice(btn, label) {
+    if (btn.dataset.armed) return true;
+    btn.dataset.armed = '1';
+    const old = btn.textContent;
+    btn.textContent = label;
+    setTimeout(() => { delete btn.dataset.armed; btn.textContent = old; }, 3000);
+    return false;
+}
+
+function charInfoSheet() {
+    const c = S.char;
+    const block = (title, text) => text && text.trim() ? [el('h3', {}, title), el('div', { class: 'info-block' }, text)] : [];
+    openSheet(el('div', {},
+        el('div', { class: 'char-info-hero' }, el('img', { src: api.avatarThumb(c.avatar), alt: '' }),
+            el('div', {}, el('b', {}, c.name), el('div', { class: 'hint' }, (c.tags || []).join(', ')))),
+        ...block('Creator notes', c.data?.creator_notes || c.creatorcomment),
+        ...block('Description', c.description),
+        ...block('Personality', c.personality),
+        ...block('Scenario', c.scenario),
+        el('h3', {}, 'Manage'),
+        el('p', { class: 'hint' }, 'Edit the card, lorebook or avatar in the full SillyTavern interface.'),
+        el('div', { class: 'btn-row' },
+            el('button', { class: 'btn', onclick: () => openFullUi() }, 'Edit in full UI'),
+            el('button', {
+                class: 'btn danger', onclick: async (ev) => {
+                    if (!confirmTwice(ev.currentTarget, 'Tap again to delete')) return;
+                    await api.deleteCharacter(c.avatar, true);
+                    S.chars = S.chars.filter(x => x.avatar !== c.avatar);
+                    S.char = null;
+                    closeSheet(true);
+                    location.hash = '#/';
+                    toast('Character deleted');
+                },
+            }, 'Delete character'))), { tall: true });
+}
+
+function openFullUi() {
+    if (window.AndroidBridge?.openFullUi) window.AndroidBridge.openFullUi();
+    else location.href = '/';
+}
+
+// ------------------------------------------------------------------------
+// Settings
+// ------------------------------------------------------------------------
+function openSettings(tab = 'connection') {
+    const tabs = [['connection', 'Connection'], ['persona', 'Persona'], ['preset', 'Preset'], ['advanced', 'Advanced']];
+    const content = el('div');
+    const bar = el('div', { class: 'tabs' }, ...tabs.map(([id, label]) =>
+        el('button', { class: id === tab ? 'on' : '', onclick: () => openSettings(id) }, label)));
+    const root = el('div', {}, el('h2', {}, 'Settings'), bar, content);
+    openSheet(root, { tall: true });
+    ({ connection: connectionTab, persona: personaTab, preset: presetTab, advanced: advancedTab })[tab](content);
+}
+
+function connectionTab(box) {
+    const o = oai();
+    const c = conn();
+    const seg = el('div', { class: 'seg' },
+        el('button', { class: c.source === 'openrouter' ? 'on' : '', onclick: () => { o.chat_completion_source = 'openrouter'; S.settings.main_api = 'openai'; persistSettings(); openSettings('connection'); } }, 'OpenRouter'),
+        el('button', { class: c.source === 'custom' ? 'on' : '', onclick: () => { o.chat_completion_source = 'custom'; S.settings.main_api = 'openai'; persistSettings(); openSettings('connection'); } }, 'OpenAI-compatible'));
+    box.append(seg);
+
+    if (c.source === 'custom') {
+        const url = el('input', { value: o.custom_url || '', placeholder: 'https://api.example.com/v1', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false' });
+        url.addEventListener('change', () => { o.custom_url = url.value.trim(); persistSettings(); });
+        box.append(el('label', { class: 'field' }, el('span', {}, 'API base URL (usually ends in /v1)'), url));
+    } else {
+        box.append(el('p', { class: 'hint' }, 'Get a key at openrouter.ai/keys. One key gives access to hundreds of models.'));
+    }
+
+    const keySaved = hasKey(c.source);
+    const key = el('input', { type: 'password', placeholder: keySaved ? 'Saved. Paste a new key to replace it' : (c.source === 'custom' ? 'sk-… (leave empty if not needed)' : 'sk-or-…'), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const status = el('p', { class: 'status-line' }, keySaved ? 'Key saved on this device.' : '');
+    const saveKey = el('button', {
+        class: 'btn small', onclick: async () => {
+            const v = key.value.trim();
+            if (!v) return;
+            await api.writeSecret(api.SECRET[c.source], v);
+            S.secrets = await api.secretState();
+            key.value = '';
+            key.placeholder = 'Saved. Paste a new key to replace it';
+            status.className = 'status-line ok';
+            status.textContent = 'Key saved.';
+        },
+    }, 'Save key');
+    box.append(el('label', { class: 'field' }, el('span', {}, 'API key'), el('div', { class: 'field-row' }, key, el('div', { style: 'flex:0' }, saveKey))), status);
+
+    box.append(el('h3', {}, 'Model'));
+    const current = c.model && c.model !== 'OR_Website' ? c.model : 'Choose a model';
+    box.append(el('button', { class: 'model-pick', onclick: () => modelPicker() }, el('span', {}, current), icon(ICONS.right)));
+    const manual = el('input', { placeholder: 'or type a model ID', value: '', autocapitalize: 'off', spellcheck: 'false' });
+    manual.addEventListener('change', () => {
+        const v = manual.value.trim();
+        if (!v) return;
+        if (c.source === 'custom') o.custom_model = v; else o.openrouter_model = v;
+        persistSettings(); openSettings('connection');
+    });
+    box.append(el('label', { class: 'field' }, manual));
+
+    const test = el('p', { class: 'status-line' });
+    box.append(el('button', {
+        class: 'btn block', onclick: async () => {
+            test.className = 'status-line'; test.textContent = 'Sending a test message…';
+            try {
+                const r = await api.generate({ ...generationBody([{ role: 'user', content: 'Reply with the single word: ready' }]), stream: false, max_tokens: 20 });
+                test.className = 'status-line ok'; test.textContent = `Connected. The model replied: “${(r.text || r.reasoning || '').trim().slice(0, 60)}”`;
+            } catch (e) {
+                test.className = 'status-line err'; test.textContent = e.message;
+            }
+        },
+    }, 'Test connection'), test);
+}
+
+async function modelPicker() {
+    const c = conn();
+    const o = oai();
+    const box = el('div', {}, el('h2', {}, 'Choose a model'));
+    const search = el('input', { type: 'search', placeholder: 'Search models', autocomplete: 'off' });
+    const list = el('div', {}, el('p', { class: 'hint' }, 'Loading models…'));
+    box.append(el('div', { class: 'field' }, search), list);
+    openSheet(box, { tall: true });
+    let models = [];
+    try {
+        models = await api.listModels(c);
+    } catch (e) {
+        list.textContent = '';
+        list.append(el('p', { class: 'status-line err' }, e.message), el('button', { class: 'btn block', onclick: () => openSettings('connection') }, 'Back to connection'));
+        return;
+    }
+    const draw = () => {
+        const q = search.value.trim().toLowerCase();
+        list.textContent = '';
+        const shown = models.filter(m => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)).slice(0, 300);
+        if (!shown.length) list.append(el('p', { class: 'hint' }, 'No models match. You can also type the model ID on the connection tab.'));
+        for (const m of shown) {
+            const meta = [m.context ? `${Math.round(m.context / 1000)}k context` : '', m.price !== null && !Number.isNaN(m.price) ? (m.price === 0 ? 'free' : `$${m.price.toFixed(2)}/M in`) : ''].filter(Boolean).join(' · ');
+            list.append(el('button', {
+                class: 'list-item', onclick: () => {
+                    if (c.source === 'custom') o.custom_model = m.id; else o.openrouter_model = m.id;
+                    if (m.context && Number(o.openai_max_context) > m.context) o.openai_max_context = m.context;
+                    persistSettings();
+                    openSettings('connection');
+                },
+            }, el('div', { class: 'li-main' }, el('b', {}, m.name), el('span', {}, [m.id, meta].filter(Boolean).join(' · '))),
+            m.id === c.model ? el('span', { class: 'check' }, icon(ICONS.check)) : null));
+        }
+    };
+    search.addEventListener('input', draw);
+    draw();
+}
+
+async function personaTab(box) {
+    const p = pu();
+    p.personas ??= {};
+    p.persona_descriptions ??= {};
+    const cur = currentPersona();
+    S.personaFiles = await api.listPersonaAvatars().catch(() => []);
+    const files = [...new Set([...Object.keys(p.personas), ...S.personaFiles.filter(f => p.personas[f])])];
+
+    box.append(el('p', { class: 'hint' }, 'Your persona is who you are in the story. Characters see its name and description.'));
+    for (const f of files) {
+        box.append(el('div', { class: 'list-item' },
+            el('img', { src: api.personaThumb(f), alt: '' }),
+            el('button', {
+                class: 'li-main', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => {
+                    selectPersona(f); openSettings('persona');
+                },
+            }, el('b', {}, p.personas[f]), el('span', {}, (p.persona_descriptions[f]?.description || 'No description').slice(0, 90))),
+            f === cur.file ? el('span', { class: 'check' }, icon(ICONS.check)) : null,
+            el('button', { class: 'icon-btn', 'aria-label': 'Edit persona', onclick: () => personaEditor(f) }, icon(ICONS.edit))));
+    }
+    if (!files.length) box.append(el('p', { class: 'hint' }, `You're "${cur.name}". Create a persona to give yourself a name and description.`));
+    box.append(el('button', { class: 'btn primary block', style: 'margin-top:14px', onclick: () => personaEditor(null) }, 'Create persona'));
+}
+
+function selectPersona(file) {
+    const p = pu();
+    S.settings.user_avatar = file;
+    S.settings.username = p.personas[file];
+    p.persona_description = p.persona_descriptions[file]?.description || '';
+    p.persona_description_position = p.persona_descriptions[file]?.position ?? 0;
+    persistSettings();
+}
+
+function personaEditor(file) {
+    const p = pu();
+    const name = el('input', { value: file ? p.personas[file] : '', placeholder: 'Name' });
+    const desc = el('textarea', { rows: 7, placeholder: 'Appearance, personality, background…' });
+    desc.value = file ? (p.persona_descriptions[file]?.description || '') : '';
+    const pic = el('input', { type: 'file', accept: 'image/*' });
+    openSheet(el('div', {},
+        el('h2', {}, file ? 'Edit persona' : 'New persona'),
+        el('label', { class: 'field' }, el('span', {}, 'Name'), name),
+        el('label', { class: 'field' }, el('span', {}, 'Description'), desc),
+        el('label', { class: 'field' }, el('span', {}, file ? 'Replace picture (optional)' : 'Picture (optional)'), pic),
+        el('div', { class: 'btn-row' },
+            el('button', { class: 'btn', onclick: () => openSettings('persona') }, 'Cancel'),
+            el('button', {
+                class: 'btn primary', onclick: async () => {
+                    const n = name.value.trim();
+                    if (!n) { toast('Give your persona a name'); return; }
+                    try {
+                        let target = file;
+                        if (pic.files[0]) target = await api.uploadPersonaAvatar(pic.files[0], file || undefined);
+                        else if (!target) {
+                            const blob = await (await fetch('/img/user-default.png')).blob();
+                            target = await api.uploadPersonaAvatar(blob);
+                        }
+                        p.personas[target] = n;
+                        p.persona_descriptions[target] = { ...(p.persona_descriptions[target] || {}), description: desc.value, position: p.persona_descriptions[target]?.position ?? 0 };
+                        selectPersona(target);
+                        await api.saveSettings(S.settings);
+                        openSettings('persona');
+                    } catch (e) { toast(e.message, 4000); }
+                },
+            }, 'Save')),
+        file ? el('button', {
+            class: 'btn danger block', style: 'margin-top:12px', onclick: async (ev) => {
+                if (!confirmTwice(ev.currentTarget, 'Tap again to delete')) return;
+                delete p.personas[file];
+                delete p.persona_descriptions[file];
+                await api.post('/api/avatars/delete', { avatar: file }).catch(() => { });
+                if (S.settings.user_avatar === file) {
+                    const next = Object.keys(p.personas)[0];
+                    if (next) selectPersona(next);
+                }
+                await api.saveSettings(S.settings);
+                openSettings('persona');
+            },
+        }, 'Delete persona') : null), { tall: true });
+}
+
+// Preset fields that are copied into the live settings when a preset is chosen.
+const PRESET_MAP = {
+    temperature: 'temp_openai', frequency_penalty: 'freq_pen_openai', presence_penalty: 'pres_pen_openai',
+    top_p: 'top_p_openai', top_k: 'top_k_openai', top_a: 'top_a_openai', min_p: 'min_p_openai',
+    repetition_penalty: 'repetition_penalty_openai', openai_max_context: 'openai_max_context',
+    openai_max_tokens: 'openai_max_tokens', names_behavior: 'names_behavior', send_if_empty: 'send_if_empty',
+    impersonation_prompt: 'impersonation_prompt', new_chat_prompt: 'new_chat_prompt',
+    new_group_chat_prompt: 'new_group_chat_prompt', new_example_chat_prompt: 'new_example_chat_prompt',
+    continue_nudge_prompt: 'continue_nudge_prompt', wi_format: 'wi_format', scenario_format: 'scenario_format',
+    personality_format: 'personality_format', group_nudge_prompt: 'group_nudge_prompt', stream_openai: 'stream_openai',
+    prompts: 'prompts', prompt_order: 'prompt_order', assistant_prefill: 'assistant_prefill',
+    assistant_impersonation: 'assistant_impersonation', use_sysprompt: 'use_sysprompt',
+    squash_system_messages: 'squash_system_messages', continue_prefill: 'continue_prefill',
+    continue_postfix: 'continue_postfix', show_thoughts: 'show_thoughts', reasoning_effort: 'reasoning_effort',
+    seed: 'seed', max_context_unlocked: 'max_context_unlocked',
+};
+
+function applyPreset(name) {
+    const entry = S.presets.find(p => p.name === name);
+    if (!entry) return;
+    const o = oai();
+    for (const [pk, sk] of Object.entries(PRESET_MAP)) {
+        if (entry.preset[pk] !== undefined) o[sk] = structuredClone(entry.preset[pk]);
+    }
+    o.preset_settings_openai = name;
+    persistSettings();
+}
+
+function presetFromSettings() {
+    const o = oai();
+    const name = o.preset_settings_openai;
+    const base = structuredClone(S.presets.find(p => p.name === name)?.preset || {});
+    for (const [pk, sk] of Object.entries(PRESET_MAP)) if (o[sk] !== undefined) base[pk] = structuredClone(o[sk]);
+    return base;
+}
+
+function range(label, key, min, max, step, fmt = (v) => v) {
+    const o = oai();
+    const val = Number(o[key] ?? min);
+    const out = el('output', {}, fmt(val));
+    const input = el('input', { type: 'range', min, max, step, value: val });
+    input.addEventListener('input', () => { out.textContent = fmt(Number(input.value)); });
+    input.addEventListener('change', () => { o[key] = Number(input.value); persistSettings(); });
+    return el('div', { class: 'range' }, el('div', { class: 'range-top' }, el('span', {}, label), out), input);
+}
+
+function toggle(label, key, invert = false) {
+    const o = oai();
+    const cb = el('input', { type: 'checkbox' });
+    cb.checked = invert ? o[key] === false : o[key] !== false && !!(o[key] ?? true);
+    cb.addEventListener('change', () => { o[key] = invert ? !cb.checked : cb.checked; persistSettings(); });
+    return el('label', { class: 'toggle' }, el('span', {}, label), cb);
+}
+
+function presetTab(box) {
+    const o = oai();
+    const sel = el('select', {}, ...S.presets.map(p => el('option', { value: p.name, selected: p.name === o.preset_settings_openai || undefined }, p.name)));
+    sel.addEventListener('change', () => { applyPreset(sel.value); openSettings('preset'); toast(`Preset “${sel.value}” loaded`); });
+    box.append(el('label', { class: 'field' }, el('span', {}, 'Preset'), sel));
+    box.append(
+        range('Temperature', 'temp_openai', 0, 2, 0.01, v => v.toFixed(2)),
+        range('Response length (tokens)', 'openai_max_tokens', 50, 8192, 10),
+        range('Context size (tokens)', 'openai_max_context', 1024, 262144, 1024, v => v >= 1024 ? `${Math.round(v / 1024)}k` : v),
+        range('Top P', 'top_p_openai', 0, 1, 0.01, v => v.toFixed(2)),
+        toggle('Stream replies as they are written', 'stream_openai'),
+        toggle('Show the model’s thinking', 'show_thoughts'),
+    );
+    const status = el('p', { class: 'status-line' });
+    const newName = el('input', { placeholder: 'New preset name, then press Enter', hidden: true, style: 'margin-top:10px;width:100%' , class: 'np'});
+    newName.addEventListener('keydown', async (e) => {
+        if (e.key !== 'Enter') return;
+        const name = newName.value.trim();
+        if (!name) return;
+        await api.savePreset(name, presetFromSettings());
+        const fresh = await api.loadSettings(); S.presets = fresh.presets;
+        o.preset_settings_openai = name; persistSettings(); openSettings('preset');
+        toast(`Saved preset “${name}”`);
+    });
+    box.append(el('div', { class: 'btn-row' },
+        el('button', {
+            class: 'btn', onclick: async () => {
+                const name = o.preset_settings_openai;
+                if (!name) return;
+                await api.savePreset(name, presetFromSettings());
+                const fresh = await api.loadSettings(); S.presets = fresh.presets;
+                status.className = 'status-line ok'; status.textContent = `Saved to “${name}”.`;
+            },
+        }, 'Save to preset'),
+        el('button', {
+            class: 'btn', onclick: () => {
+                newName.hidden = false; newName.focus();
+            },
+        }, 'Save as new')), newName, status);
+    box.append(el('p', { class: 'hint' }, 'More samplers and the prompt list are under Advanced.'));
+}
+
+function advancedTab(box) {
+    const o = oai();
+    box.append(el('h3', {}, 'More samplers'),
+        range('Frequency penalty', 'freq_pen_openai', -2, 2, 0.01, v => v.toFixed(2)),
+        range('Presence penalty', 'pres_pen_openai', -2, 2, 0.01, v => v.toFixed(2)),
+        range('Top K (0 = off)', 'top_k_openai', 0, 200, 1),
+        range('Min P (OpenRouter)', 'min_p_openai', 0, 1, 0.01, v => v.toFixed(2)),
+        range('Repetition penalty (OpenRouter)', 'repetition_penalty_openai', 1, 2, 0.01, v => v.toFixed(2)),
+        toggle('Merge consecutive system messages', 'squash_system_messages'));
+
+    const effort = el('select', {}, ...['auto', 'minimum', 'low', 'medium', 'high', 'maximum'].map(v =>
+        el('option', { value: v, selected: (o.reasoning_effort || 'auto') === v || undefined }, v[0].toUpperCase() + v.slice(1))));
+    effort.addEventListener('change', () => { o.reasoning_effort = effort.value; persistSettings(); });
+    box.append(el('label', { class: 'field' }, el('span', {}, 'Reasoning effort (thinking models)'), effort));
+
+    // Prompt list from the preset.
+    box.append(el('h3', {}, 'Prompts'), el('p', { class: 'hint' }, 'The building blocks sent before your chat. Turn them on or off, or edit their text.'));
+    const order = (o.prompt_order || []).find(x => x.character_id === 100001) || (o.prompt_order || []).find(x => x.character_id === 100000) || (o.prompt_order || [])[0];
+    const prompts = o.prompts || [];
+    for (const entry of order?.order || []) {
+        const p = prompts.find(x => x.identifier === entry.identifier);
+        if (!p) continue;
+        const cb = el('input', { type: 'checkbox' });
+        cb.checked = entry.enabled !== false;
+        cb.addEventListener('change', () => { entry.enabled = cb.checked; persistSettings(); });
+        const card = el('div', { class: 'prompt-card' }, el('div', { class: 'pc-head' }, el('b', {}, p.name || p.identifier), cb));
+        if (!p.marker) {
+            const ta = el('textarea', {});
+            ta.value = p.content || '';
+            ta.addEventListener('change', () => { p.content = ta.value; persistSettings(); });
+            card.append(ta);
+        } else {
+            card.append(el('div', { class: 'hint' }, 'Filled in automatically from the character, persona or chat.'));
+        }
+        box.append(card);
+    }
+    if (o.chat_completion_source === 'custom') {
+        const inc = el('textarea', { rows: 3, placeholder: 'YAML, e.g.\nrepetition_penalty: 1.05' });
+        inc.value = o.custom_include_body || '';
+        inc.addEventListener('change', () => { o.custom_include_body = inc.value; persistSettings(); });
+        const hdr = el('textarea', { rows: 2, placeholder: 'YAML, e.g.\nX-Title: SillyTavern' });
+        hdr.value = o.custom_include_headers || '';
+        hdr.addEventListener('change', () => { o.custom_include_headers = hdr.value; persistSettings(); });
+        box.append(el('h3', {}, 'Custom API extras'),
+            el('label', { class: 'field' }, el('span', {}, 'Extra request body fields'), inc),
+            el('label', { class: 'field' }, el('span', {}, 'Extra request headers'), hdr));
+    }
+
+    box.append(el('h3', {}, 'Full SillyTavern'),
+        el('p', { class: 'hint' }, 'Group chats, lorebooks, extensions, character editing, themes and every other setting live in the original interface. Your data is shared between both.'),
+        el('button', { class: 'btn block', onclick: () => openFullUi() }, 'Open full SillyTavern'));
+
+    if (window.AndroidBridge) {
+        const log = el('div', { class: 'mono', hidden: true });
+        box.append(el('h3', {}, 'App'),
+            el('div', { class: 'btn-row' },
+                el('button', { class: 'btn', onclick: () => { log.hidden = !log.hidden; log.textContent = window.AndroidBridge.serverLog(); log.scrollTop = log.scrollHeight; } }, 'Server log'),
+                el('button', { class: 'btn', onclick: () => window.AndroidBridge.restartServer() }, 'Restart server')),
+            log);
+    }
+}
+
+// ------------------------------------------------------------------------
+// Boot
+// ------------------------------------------------------------------------
+async function boot() {
+    const loaded = await api.loadSettings();
+    S.settings = loaded.settings;
+    S.presets = loaded.presets;
+    S.worldNames = loaded.worldNames;
+    S.secrets = await api.secretState();
+    if (S.settings.firstRun) { S.settings.firstRun = false; }
+    const o = oai();
+    if (o.chat_completion_source !== 'openrouter' && o.chat_completion_source !== 'custom') {
+        o.chat_completion_source = 'openrouter';
+    }
+    S.settings.main_api = 'openai';
+    if (o.openrouter_model === 'OR_Website') o.openrouter_model = '';
+    await refreshChars();
+
+    $('#char-search').addEventListener('input', renderChars);
+    $('#btn-import').addEventListener('click', () => $('#import-input').click());
+    $('#import-input').addEventListener('change', (e) => { importFiles([...e.target.files]); e.target.value = ''; });
+    $('#btn-open-settings').addEventListener('click', () => openSettings('connection'));
+    $('#btn-banner-connect').addEventListener('click', () => openSettings('connection'));
+    $('#btn-back').addEventListener('click', () => { if (history.length > 1) history.back(); else location.hash = '#/'; });
+    $('#btn-chats').addEventListener('click', () => chatsSheet());
+    $('#btn-chat-settings').addEventListener('click', () => openSettings('connection'));
+    $('#btn-char-info').addEventListener('click', () => charInfoSheet());
+    $('#btn-tools').addEventListener('click', () => { if (!S.busy) toolsSheet(); });
+    $('#btn-send').addEventListener('click', send);
+    $('#scrim').addEventListener('click', () => closeSheet());
+    $('#sheet-close').addEventListener('click', () => closeSheet());
+    const input = $('#input');
+    input.addEventListener('input', autoGrow);
+    input.addEventListener('keydown', (e) => {
+        // Hardware keyboards: Enter sends, Shift+Enter adds a line.
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(pointer: fine)').matches) {
+            e.preventDefault(); send();
+        }
+    });
+    window.addEventListener('hashchange', route);
+    window.addEventListener('beforeunload', () => { if (saveTimer) saveChatNow(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveChatNow(); });
+    persistSettings();
+    await route();
+}
+
+boot().catch((e) => {
+    console.error(e);
+    document.body.append(el('div', { class: 'empty' }, el('p', { class: 'empty-title' }, 'Could not load'), el('p', {}, e.message)));
+});

@@ -32,7 +32,7 @@ echo "== Installing dependencies"
 (cd "$ST" && npm ci --omit=dev --no-audit --no-fund)
 
 echo "== Pre-building frontend libraries"
-(cd "$ST" && ST_PREBUILT_LIB=1 node docker/build-lib.js)
+(cd "$ST" && GIT_CEILING_DIRECTORIES="$BUILD" ST_PREBUILT_LIB=1 node docker/build-lib.js)
 find "$ST/dist/_webpack" -maxdepth 2 -name cache -type d -exec rm -rf {} + || true
 test -n "$(find "$ST/dist/_webpack" -name lib.js)" || { echo "lib.js was not built"; exit 1; }
 

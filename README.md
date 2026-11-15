@@ -1,0 +1,42 @@
+# SillyTavern Mobile
+
+An Android app that runs the real [SillyTavern](https://github.com/SillyTavern/SillyTavern) server on your phone
+and puts a cleaner, phone-first chat interface on top of it. The full SillyTavern UI is still one tap away
+(Settings → Advanced → Open full SillyTavern) for groups, lorebooks, extensions and everything else.
+
+## Install
+Open the latest release on the **Releases** page on your phone, download `SillyTavern-mobile-N.apk`, and open it.
+Android will ask you to allow installs from your browser or file manager the first time.
+New builds install over old ones and keep your characters, chats and settings.
+
+The first launch unpacks about 300 MB and takes a minute or two. Later launches take a few seconds.
+
+## What's in the mobile view
+- Character grid with search and card import (PNG, JSON, YAML, CHARX, BYAF)
+- Chat with streaming, swipes (swipe the last reply sideways, or use the arrows), edit, delete, regenerate, continue, branch, and "write my reply"
+- Chat list per character: new, open, rename, delete
+- Personas: create, pick, edit
+- Presets: pick, adjust the common samplers, save
+- Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model)
+- Advanced: more samplers, the preset's prompt list, custom API body/headers, server log
+
+Character lorebooks and global world info are applied with basic keyword matching in the mobile view.
+For exact SillyTavern behaviour (recursion, budgets, timed effects) use the full UI.
+
+## How it works
+- `android/` – a small Kotlin app: a foreground service starts Node.js and SillyTavern on `127.0.0.1:18000`, and a WebView shows the UI.
+- Node.js comes from Termux's Android build (`scripts/fetch_termux_node.py`); the executable ships as `libnode.so` so Android allows running it.
+- `scripts/prepare_st.sh` downloads SillyTavern (pinned by `ST_VERSION`), applies small patches (`scripts/patch_st.mjs`), adds `mobile-ui/`, installs dependencies and zips it into the APK.
+- `.github/workflows/build.yml` builds the APK, boots it in an Android emulator as a smoke test, and publishes a release.
+
+## Updating SillyTavern
+Change `ST_VERSION` in `scripts/prepare_st.sh` and push. If a patch in `patch_st.mjs` no longer applies, the build fails and says which one.
+
+## Building locally
+Needs Node 20+, Python 3, zip, JDK 17, Gradle 8.10 and the Android SDK:
+```
+bash scripts/prepare_st.sh
+cd android && gradle assembleRelease
+```
+
+SillyTavern is AGPL-3.0; this project is too.
