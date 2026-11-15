@@ -210,6 +210,7 @@ function greetingMessage(char) {
 }
 
 async function openCharacter(avatar) {
+    S.ctxNote = null;
     try {
         const char = await api.getCharacter(avatar);
         if (!char?.name) throw new Error('Character not found');
@@ -232,6 +233,7 @@ async function openCharacter(avatar) {
 }
 
 async function startNewChat(render = true) {
+    S.ctxNote = null;
     const char = S.char;
     S.chatFile = `${char.name} - ${chatTimestamp()}`;
     S.header = {
@@ -247,6 +249,7 @@ async function startNewChat(render = true) {
 }
 
 async function switchChat(fileName) {
+    S.ctxNote = null;
     const name = fileName.replace(/\.jsonl$/, '');
     const msgs = await api.getChat(S.char, name);
     S.chatFile = name;
@@ -323,6 +326,7 @@ function renderMessages() {
     const box = $('#messages');
     box.textContent = '';
     S.messages.forEach((m, i) => box.append(messageNode(m, i)));
+    showCtxNote();
     scrollToEnd();
 }
 
@@ -501,7 +505,7 @@ async function generate(mode = 'normal') {
     const books = await loadWorldBooks().catch(() => []);
     const wi = activateWorldInfo(books, promptHistory, { charName: S.char.name, userName: persona.name, char: S.char },
         S.settings.world_info_settings || {});
-    let messages = buildPrompt({
+    let { messages, stats } = buildPrompt({
         oai: oai(), powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
         persona: persona.description, wi, impersonate: mode === 'impersonate', model: conn().model,
     });
@@ -531,6 +535,8 @@ async function generate(mode = 'normal') {
         target.extra = { ...(target.extra || {}), reasoning: '' };
     }
 
+    S.ctxNote = (mode !== 'impersonate' && stats.kept < stats.total) ? stats : null;
+    document.querySelectorAll('.ctx-note').forEach(n => n.remove());
     setBusy(true);
     const ctrl = new AbortController();
     S.abort = ctrl;
@@ -613,8 +619,28 @@ async function generate(mode = 'normal') {
     target.extra.api = 'openai';
     rerenderMessage(idx);
     if (error) $('#messages').append(el('div', { class: 'msg-error' }, error.message));
+    showCtxNote();
     scrollToEnd();
     await saveChatNow();
+}
+
+function fmtTokens(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return `${+(n / 1000000).toFixed(2)}M`;
+    if (n >= 1000) return `${Math.round(n / 1000)}k`;
+    return String(n);
+}
+
+function showCtxNote() {
+    document.querySelectorAll('.ctx-note').forEach(n => n.remove());
+    const st = S.ctxNote;
+    if (!st) return;
+    const text = st.kept <= 1
+        ? `Only your last message fit in the ${fmtTokens(st.context)} context, so the model can't see the rest of this chat (${st.total} messages).`
+        : `Only the last ${st.kept} of ${st.total} messages fit in the ${fmtTokens(st.context)} context. Older messages weren't sent.`;
+    $('#messages').append(el('div', { class: 'ctx-note' },
+        el('span', {}, text),
+        el('button', { class: 'btn small', onclick: () => openSettings('preset') }, 'Raise context size')));
 }
 
 function setBusy(b) {
@@ -984,7 +1010,14 @@ async function modelPicker() {
             list.append(el('button', {
                 class: 'list-item', onclick: () => {
                     if (c.source === 'custom') o.custom_model = m.id; else o.openrouter_model = m.id;
-                    if (m.context && Number(o.openai_max_context) > m.context) o.openai_max_context = m.context;
+                    const curCtx = Number(o.openai_max_context) || 0;
+                    if (m.context && curCtx > m.context) {
+                        o.openai_max_context = m.context;
+                        toast(`Context size set to ${fmtTokens(m.context)}, the most this model supports`);
+                    } else if (m.context && curCtx <= 8192 && m.context > curCtx) {
+                        o.openai_max_context = Math.min(m.context, 32768);
+                        toast(`Context size raised to ${fmtTokens(o.openai_max_context)}. Change it under Preset.`);
+                    }
                     persistSettings();
                     openSettings('connection');
                 },
@@ -1123,6 +1156,33 @@ function range(label, key, min, max, step, fmt = (v) => v) {
     return el('div', { class: 'range' }, el('div', { class: 'range-top' }, el('span', {}, label), out), input);
 }
 
+const CONTEXT_STOPS = [2048, 4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 163840,
+    200000, 262144, 400000, 524288, 1000000];
+const RESPONSE_STOPS = [50, 100, 150, 200, 250, 300, 400, 500, 650, 800, 1000, 1250, 1500, 2000, 2500, 3000, 4000,
+    5000, 6000, 8000, 10000, 12000, 16000, 20000, 24000, 32000, 48000, 65536];
+
+/** Slider that moves through sensible stops, plus a box to type an exact number. */
+function steppedRange(label, key, stops, fmt) {
+    const o = oai();
+    const val = Number(o[key]) || stops[0];
+    const values = [...new Set([...stops, val])].sort((a, b) => a - b);
+    const out = el('output', {}, fmt(val));
+    const input = el('input', { type: 'range', min: 0, max: values.length - 1, step: 1, value: values.indexOf(val) });
+    const exact = el('input', { type: 'number', inputmode: 'numeric', min: 1, value: val, class: 'exact', 'aria-label': `${label}, exact value` });
+    input.addEventListener('input', () => { const v = values[Number(input.value)]; out.textContent = fmt(v); exact.value = v; });
+    input.addEventListener('change', () => { o[key] = values[Number(input.value)]; persistSettings(); });
+    exact.addEventListener('change', () => {
+        const v = Math.round(Number(exact.value));
+        if (!(v > 0)) { exact.value = o[key]; return; }
+        o[key] = v; persistSettings();
+        out.textContent = fmt(v);
+        let i = values.findIndex(x => x >= v); if (i < 0) i = values.length - 1;
+        input.value = i;
+    });
+    return el('div', { class: 'range' }, el('div', { class: 'range-top' }, el('span', {}, label), out),
+        el('div', { class: 'range-row' }, input, exact));
+}
+
 function toggle(label, key, invert = false) {
     const o = oai();
     const cb = el('input', { type: 'checkbox' });
@@ -1138,8 +1198,8 @@ function presetTab(box) {
     box.append(el('label', { class: 'field' }, el('span', {}, 'Preset'), sel));
     box.append(
         range('Temperature', 'temp_openai', 0, 2, 0.01, v => v.toFixed(2)),
-        range('Response length (tokens)', 'openai_max_tokens', 50, 8192, 10),
-        range('Context size (tokens)', 'openai_max_context', 1024, 262144, 1024, v => v >= 1024 ? `${Math.round(v / 1024)}k` : v),
+        steppedRange('Response length (tokens)', 'openai_max_tokens', RESPONSE_STOPS, fmtTokens),
+        steppedRange('Context size (tokens)', 'openai_max_context', CONTEXT_STOPS, fmtTokens),
         range('Top P', 'top_p_openai', 0, 1, 0.01, v => v.toFixed(2)),
         toggle('Stream replies as they are written', 'stream_openai'),
         toggle('Show the model’s thinking', 'show_thoughts'),
@@ -1170,7 +1230,7 @@ function presetTab(box) {
                 newName.hidden = false; newName.focus();
             },
         }, 'Save as new')), newName, status);
-    box.append(el('p', { class: 'hint' }, 'More samplers and the prompt list are under Advanced.'));
+    box.append(el('p', { class: 'hint' }, 'Context size is how much of the chat is sent with each message. Bigger remembers more but costs more per reply. Choosing a model caps it at what the model supports. More samplers and the prompt list are under Advanced.'));
 }
 
 function advancedTab(box) {

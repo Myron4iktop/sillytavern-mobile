@@ -272,6 +272,12 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         keptHistory.splice(idx, 0, { role: inj.role, content: inj.content });
     }
 
+    const stats = {
+        total: historyMsgs.length,
+        kept: keptHistory.length - inject.length,
+        context: Number(oai.openai_max_context) || 8192,
+    };
+
     const messages = [
         ...before,
         ...keptExamples,
@@ -281,8 +287,7 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         ...tail,
     ].filter(m => m.content && m.content.trim());
 
-    if (oai.squash_system_messages) return squash(messages);
-    return messages;
+    return { messages: oai.squash_system_messages ? squash(messages) : messages, stats };
 }
 
 function squash(messages) {

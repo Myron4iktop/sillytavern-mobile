@@ -179,3 +179,8 @@ input[type=range] { width: 100%; accent-color: var(--lantern); }
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(90px + var(--safe-bottom)); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; z-index: 40; font-size: 14px; max-width: 88vw; text-align: center; box-shadow: 0 6px 20px rgba(0, 0, 0, .4); }
 input.np { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; outline: none; }
+.range-row { display: flex; align-items: center; gap: 10px; }
+.range-row input[type=range] { flex: 1; }
+.range-row .exact { width: 92px; flex: 0 0 92px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; outline: none; text-align: right; font-variant-numeric: tabular-nums; }
+.ctx-note { margin: 2px 18px 14px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 13.5px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.ctx-note .btn { flex-shrink: 0; }
