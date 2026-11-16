@@ -168,6 +168,16 @@ export async function importChat(char, userName, file) {
     return res.fileNames;
 }
 
+export async function exportChat(char, fileName, format = 'jsonl') {
+    const file = fileName.endsWith('.jsonl') ? fileName : `${fileName}.jsonl`;
+    const res = await post('/api/chats/export', {
+        file, avatar_url: char.avatar, format, is_group: false,
+        exportfilename: file.replace(/\.jsonl$/, format === 'txt' ? '.txt' : '.jsonl'),
+    });
+    if (typeof res?.result !== 'string') throw new Error(res?.message || 'Export failed');
+    return res.result;
+}
+
 export async function deleteChat(char, fileName) {
     return post('/api/chats/delete', {
         chatfile: fileName.endsWith('.jsonl') ? fileName : `${fileName}.jsonl`,

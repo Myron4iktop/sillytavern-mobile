@@ -15,7 +15,7 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 - Character grid with search and card import (PNG, JSON, YAML, CHARX, BYAF)
 - Chat with streaming, swipes (swipe the last reply sideways, or use the arrows), edit, delete, regenerate, continue, branch, and "write my reply"
 - Chat tree: every saved chat and swipe of a character as one zoomable tree; tap a message to preview it, jump to it, or continue from there as a new branch
-- Chat list per character: new, import (.jsonl, plus .json from Agnai, CAI Tools, oobabooga, RisuAI, Kobold Lite), open, rename, delete
+- Chat list per character: new, export (.jsonl or .txt to Downloads/SillyTavern), import (.jsonl, plus .json from Agnai, CAI Tools, oobabooga, RisuAI, Kobold Lite), open, rename, delete
 - Personas: create, pick, edit
 - Presets: pick, adjust the common samplers, save
 - Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model)

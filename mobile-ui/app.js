@@ -849,7 +849,9 @@ async function chatsSheet() {
         el('div', { class: 'btn-row' },
             el('button', { class: 'btn primary', onclick: async () => { closeSheet(); await startNewChat(); } }, 'New chat'),
             el('button', { class: 'btn', onclick: () => importInput.click() }, 'Import chat')),
-        el('button', { class: 'btn block', style: 'margin-top:10px', onclick: () => { closeSheet(true); location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); } }, 'Show as a tree'),
+        el('div', { class: 'btn-row', style: 'margin-top:10px' },
+            el('button', { class: 'btn', onclick: () => exportSheet(S.chatFile) }, 'Export chat'),
+            el('button', { class: 'btn', onclick: () => { closeSheet(true); location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); } }, 'Show as a tree')),
         el('p', { class: 'hint', style: 'margin-top:10px' }, 'Import accepts SillyTavern .jsonl chats, plus .json exports from Agnai, CAI Tools, oobabooga, RisuAI and Kobold Lite.'),
         importInput,
         el('h3', {}, `${chats.length} saved`));
@@ -865,6 +867,40 @@ async function chatsSheet() {
             el('button', { class: 'icon-btn', 'aria-label': 'Chat options', onclick: () => chatOptions(id) }, icon(ICONS.more)));
         box.append(row);
     }
+}
+
+function saveTextFile(name, text, mime) {
+    if (window.AndroidBridge?.saveFile) {
+        const bytes = new TextEncoder().encode(text);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        window.AndroidBridge.saveFile(name, btoa(bin), mime);
+        return;
+    }
+    const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: mime })), download: name });
+    document.body.append(a); a.click(); a.remove();
+    toast(`Downloaded ${name}`);
+}
+
+function exportSheet(id) {
+    const safe = id.replace(/[\\/:*?"<>|]/g, '_');
+    const run = async (format) => {
+        try {
+            if (id === S.chatFile && saveTimer) await saveChatNow();
+            const text = await api.exportChat(S.char, id, format);
+            saveTextFile(`${safe}.${format}`, text, format === 'txt' ? 'text/plain' : 'application/octet-stream');
+            closeSheet(true);
+        } catch (e) { toast(e.message, 4000); }
+    };
+    openSheet(el('div', {},
+        el('h2', {}, 'Export chat'),
+        el('p', { class: 'hint' }, id),
+        el('div', { class: 'action-list' },
+            el('button', { class: 'list-item', onclick: () => run('jsonl') },
+                el('div', { class: 'li-main' }, el('b', {}, 'SillyTavern file (.jsonl)'), el('span', {}, 'Keeps swipes and settings. Import it again here or in any SillyTavern.'))),
+            el('button', { class: 'list-item', onclick: () => run('txt') },
+                el('div', { class: 'li-main' }, el('b', {}, 'Plain text (.txt)'), el('span', {}, 'Just names and messages, easy to read or share.')))),
+        el('p', { class: 'hint' }, window.AndroidBridge ? 'Saved to Downloads/SillyTavern on your phone.' : '')));
 }
 
 function chatOptions(id) {
@@ -884,6 +920,7 @@ function chatOptions(id) {
                     } catch (e) { toast(e.message); }
                 },
             }, 'Rename'),
+            el('button', { class: 'btn', onclick: () => exportSheet(id) }, 'Export'),
             el('button', {
                 class: 'btn danger', onclick: async (ev) => {
                     if (!confirmTwice(ev.currentTarget, 'Tap again to delete')) return;
