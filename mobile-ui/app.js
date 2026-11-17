@@ -762,7 +762,21 @@ function messageActions(i) {
         items.push(actionItem('play', 'Continue', () => generate('continue')));
     }
     if (!isLast) items.push(actionItem('branch', 'Start a new chat from here', () => branchFrom(i)));
-    items.push(actionItem('trash', 'Delete message', () => {
+    const versions = (!m.is_user && isLast && Array.isArray(m.swipes)) ? m.swipes.length : 1;
+    if (versions > 1) {
+        const cur = m.swipe_id ?? 0;
+        items.push(actionItem('trash', `Delete this version (${cur + 1}/${versions})`, () => {
+            m.swipes.splice(cur, 1);
+            if (Array.isArray(m.swipe_info)) m.swipe_info.splice(cur, 1);
+            m.swipe_id = Math.min(cur, m.swipes.length - 1);
+            m.mes = m.swipes[m.swipe_id];
+            const info = m.swipe_info?.[m.swipe_id];
+            m.extra = { ...(m.extra || {}), reasoning: info?.extra?.reasoning || '' };
+            if (info?.send_date) m.send_date = info.send_date;
+            rerenderMessage(i); saveChatSoon();
+        }, 'danger'));
+    }
+    items.push(actionItem('trash', versions > 1 ? `Delete all ${versions} versions` : 'Delete message', () => {
         S.messages.splice(i, 1); renderMessages(); saveChatSoon();
     }, 'danger'));
     if (!isLast) items.push(actionItem('trash', 'Delete this and everything after', () => {
