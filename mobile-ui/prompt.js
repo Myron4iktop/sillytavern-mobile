@@ -5,6 +5,7 @@
 // the character's depth prompt.
 
 const CHARS_PER_TOKEN = 3.35;
+export const IMAGE_TOKENS = 800;
 export const estimateTokens = (s) => Math.ceil((s || '').length / CHARS_PER_TOKEN) + 4;
 
 export function substitute(text, ctx) {
@@ -234,10 +235,12 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         exampleMsgs.push(...block);
     }
 
-    const historyMsgs = history.filter(m => !m.is_system).map(m => ({
-        role: m.is_user ? 'user' : 'assistant',
-        content: substitute(m.mes, ctx),
-    }));
+    const historyMsgs = history.filter(m => !m.is_system).map(m => {
+        const out = { role: m.is_user ? 'user' : 'assistant', content: substitute(m.mes, ctx) };
+        const imgs = (m.extra?.media || []).filter(x => x?.type === 'image' && x.url);
+        if (imgs.length) out.images = imgs.map(x => x.url);
+        return out;
+    });
 
     // Depth injections: character depth prompt + world info at depth.
     const inject = [];
@@ -260,7 +263,7 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
     let room = budget - fixed;
     const keptHistory = [];
     for (let i = historyMsgs.length - 1; i >= 0; i--) {
-        const t = estimateTokens(historyMsgs[i].content);
+        const t = estimateTokens(historyMsgs[i].content) + (historyMsgs[i].images?.length || 0) * IMAGE_TOKENS;
         if (t > room && keptHistory.length) break;
         room -= t;
         keptHistory.unshift(historyMsgs[i]);
@@ -288,7 +291,7 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         ...keptHistory,
         ...after,
         ...tail,
-    ].filter(m => m.content && m.content.trim());
+    ].filter(m => (m.content && m.content.trim()) || m.images?.length);
 
     return { messages: oai.squash_system_messages ? squash(messages) : messages, stats };
 }

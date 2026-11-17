@@ -57,6 +57,7 @@
             </button>
         </header>
         <div id="messages" class="messages"></div>
+        <div id="attach-strip" class="attach-strip" hidden></div>
         <footer class="composer">
             <button class="icon-btn" id="btn-tools" aria-label="More actions">
                 <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
@@ -103,6 +104,8 @@
         <div id="sheet-body" class="sheet-body"></div>
     </div>
     <div id="toast" class="toast" hidden></div>
+    <input type="file" id="image-input" accept="image/*" multiple hidden>
+    <div id="lightbox" class="lightbox" hidden><img alt=""></div>
 
     <script type="module" src="./app.js"></script>
 </body>

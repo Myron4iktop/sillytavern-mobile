@@ -178,6 +178,13 @@ export async function exportChat(char, fileName, format = 'jsonl') {
     return res.result;
 }
 
+/** Saves an image into SillyTavern's user images folder; returns its server path. */
+export async function uploadImage(base64, format, folder, fileName) {
+    const res = await post('/api/images/upload', { image: base64, format, ch_name: folder, filename: fileName });
+    if (!res?.path) throw new Error('Could not save the picture');
+    return res.path;
+}
+
 export async function deleteChat(char, fileName) {
     return post('/api/chats/delete', {
         chatfile: fileName.endsWith('.jsonl') ? fileName : `${fileName}.jsonl`,
@@ -230,6 +237,11 @@ export async function listModels(conn) {
         name: m.name || m.id,
         context: m.context_length || null,
         price: m.pricing ? Number(m.pricing.prompt) * 1e6 : null,
+        // true / false when the provider says, null when it doesn't (most OpenAI-compatible APIs).
+        vision: Array.isArray(m.architecture?.input_modalities) ? m.architecture.input_modalities.includes('image')
+            : Array.isArray(m.input_modalities) ? m.input_modalities.includes('image')
+                : Array.isArray(m.capabilities) ? m.capabilities.includes('vision')
+                    : (typeof m.capabilities?.vision === 'boolean' ? m.capabilities.vision : null),
     })).filter(m => m.id);
 }
 

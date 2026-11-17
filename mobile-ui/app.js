@@ -34,6 +34,8 @@ const ICONS = {
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
     tree: '<circle cx="12" cy="4" r="2"/><circle cx="6" cy="13" r="2"/><circle cx="18" cy="13" r="2"/><circle cx="18" cy="21" r="1.6"/><path d="M12 6v3M12 9l-6 2M12 9l6 2M18 15v4"/>',
     branch: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/>',
 };
@@ -54,6 +56,8 @@ const S = {
     busy: false,
     abort: null,
     personaFiles: [],
+    pending: [],       // pictures waiting to be sent: { file, url }
+    modelInfo: new Map(), // `${source}|${url}` -> Map(id -> model)
 };
 
 const oai = () => (S.settings.oai_settings ??= {});
@@ -159,6 +163,7 @@ async function route() {
 }
 
 window.stmBack = () => {
+    if (!$('#lightbox').hidden) { $('#lightbox').hidden = true; return true; }
     if (!$('#sheet').hidden) { closeSheet(); return true; }
     if (location.hash.startsWith('#/chat/') || location.hash.startsWith('#/tree/')) { history.back(); return true; }
     return false;
@@ -371,7 +376,12 @@ function messageNode(m, i) {
         wrap.append(el('details', { class: 'thinking' }, el('summary', {}, 'Thinking'), el('div', {}, reasoning)));
     }
     body.innerHTML = renderText(m.mes);
-    wrap.append(body);
+    const imgs = (m.extra?.media || []).filter(x => x?.type === 'image' && x.url);
+    if (imgs.length) {
+        wrap.append(el('div', { class: 'msg-images' + (imgs.length > 1 ? ' multi' : '') },
+            ...imgs.map(x => el('img', { src: '/' + String(x.url).replace(/^\//, ''), alt: x.title || 'Attached picture', loading: 'lazy', onclick: (e) => { e.stopPropagation(); openLightbox(e.currentTarget.src); } }))));
+    }
+    if (m.mes || !imgs.length) wrap.append(body);
     node.append(wrap);
 
     body.addEventListener('click', (ev) => {
@@ -530,6 +540,7 @@ async function generate(mode = 'normal') {
         oai: oai(), powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
         persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
     });
+    messages = await inlineImages(messages);
     if (mode === 'continue') {
         messages.push({ role: 'system', content: substitute(oai().continue_nudge_prompt || '[Continue your last message without repeating its original content.]', { charName: S.char.name, userName: persona.name, char: S.char }) });
     }
@@ -676,10 +687,23 @@ async function send() {
     const input = $('#input');
     const text = input.value.trim();
     document.querySelectorAll('.msg-error').forEach(n => n.remove());
-    if (text) {
+    if (text || S.pending.length) {
         const persona = currentPersona();
+        const extra = {};
+        if (S.pending.length) {
+            $('#btn-send').disabled = true;
+            try {
+                extra.media = await uploadPending();
+                extra.media_index = extra.media.length - 1;
+                extra.inline_image = true;
+            } catch (e) {
+                toast(e.message, 4000);
+                return;
+            } finally { $('#btn-send').disabled = false; }
+            clearPending();
+        }
         S.messages.push({
-            name: persona.name, is_user: true, is_system: false, send_date: nowIso(), mes: text, extra: {},
+            name: persona.name, is_user: true, is_system: false, send_date: nowIso(), mes: text, extra,
             force_avatar: persona.file ? `User Avatars/${persona.file}` : undefined,
         });
         input.value = '';
@@ -820,6 +844,7 @@ function editMessage(i) {
 
 function toolsSheet() {
     const items = [
+        actionItem('image', 'Attach a picture', () => pickImages()),
         actionItem('user', 'Write my reply for me', () => generate('impersonate')),
     ];
     const li = lastCharIndex();
@@ -1074,13 +1099,14 @@ async function modelPicker() {
         list.append(el('p', { class: 'status-line err' }, e.message), el('button', { class: 'btn block', onclick: () => openSettings('connection') }, 'Back to connection'));
         return;
     }
+    S.modelInfo.set(modelKey(c), new Map(models.map(m => [m.id, m])));
     const draw = () => {
         const q = search.value.trim().toLowerCase();
         list.textContent = '';
         const shown = models.filter(m => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)).slice(0, 300);
         if (!shown.length) list.append(el('p', { class: 'hint' }, 'No models match. You can also type the model ID on the connection tab.'));
         for (const m of shown) {
-            const meta = [m.context ? `${Math.round(m.context / 1000)}k context` : '', m.price !== null && !Number.isNaN(m.price) ? (m.price === 0 ? 'free' : `$${m.price.toFixed(2)}/M in`) : ''].filter(Boolean).join(' · ');
+            const meta = [m.vision ? 'sees images' : '', m.context ? `${Math.round(m.context / 1000)}k context` : '', m.price !== null && !Number.isNaN(m.price) ? (m.price === 0 ? 'free' : `$${m.price.toFixed(2)}/M in`) : ''].filter(Boolean).join(' · ');
             list.append(el('button', {
                 class: 'list-item', onclick: () => {
                     if (c.source === 'custom') o.custom_model = m.id; else o.openrouter_model = m.id;
@@ -1390,6 +1416,126 @@ function advancedTab(box) {
 }
 
 // ------------------------------------------------------------------------
+// Pictures
+// ------------------------------------------------------------------------
+const modelKey = (c) => `${c.source}|${c.customUrl || ''}`;
+
+/** true / false if we know whether the current model sees images, null if unknown. */
+async function modelVision() {
+    const c = conn();
+    if (!c.model) return null;
+    let info = S.modelInfo.get(modelKey(c));
+    if (!info) {
+        try {
+            const models = await api.listModels(c);
+            info = new Map(models.map(m => [m.id, m]));
+            S.modelInfo.set(modelKey(c), info);
+        } catch { return null; }
+    }
+    const m = info.get(c.model);
+    return m ? m.vision : null;
+}
+
+async function pickImages() {
+    const v = await modelVision();
+    if (v === false) {
+        toast(`${c_modelName()} can't see pictures. Pick a model marked “sees images” in Settings → Connection.`, 5000);
+        return;
+    }
+    $('#image-input').click();
+}
+const c_modelName = () => (conn().model || 'This model').split('/').pop();
+
+function addPending(files) {
+    for (const f of files) {
+        if (!f.type.startsWith('image/')) { toast(`${f.name} isn't a picture`); continue; }
+        if (S.pending.length >= 6) { toast('Up to 6 pictures per message'); break; }
+        S.pending.push({ file: f, url: URL.createObjectURL(f) });
+    }
+    renderPending();
+}
+
+function clearPending() {
+    S.pending.forEach(p => URL.revokeObjectURL(p.url));
+    S.pending = [];
+    renderPending();
+}
+
+async function renderPending() {
+    const strip = $('#attach-strip');
+    strip.textContent = '';
+    strip.hidden = !S.pending.length;
+    if (!S.pending.length) return;
+    S.pending.forEach((p, i) => strip.append(el('div', { class: 'attach-thumb' },
+        el('img', { src: p.url, alt: p.file.name }),
+        el('button', { 'aria-label': 'Remove picture', onclick: () => { URL.revokeObjectURL(p.url); S.pending.splice(i, 1); renderPending(); } }, icon(ICONS.x)))));
+    const v = await modelVision();
+    if (v === null) strip.append(el('span', { class: 'attach-note' }, `Couldn't check if ${c_modelName()} sees pictures. If it doesn't, the provider may return an error.`));
+    else if (v === false) strip.append(el('span', { class: 'attach-note' }, `${c_modelName()} can't see pictures, so they'll be saved but not sent.`));
+}
+
+/** Shrinks big phone photos so requests stay small; returns { base64, format }. */
+async function prepareImage(file) {
+    const MAX = 2048;
+    const bmp = await createImageBitmap(file).catch(() => null);
+    const keep = ['png', 'jpeg', 'jpg', 'webp', 'gif'];
+    const ext = (file.type.split('/')[1] || 'png').replace('jpg', 'jpeg');
+    if (!bmp || (bmp.width <= MAX && bmp.height <= MAX && file.size < 3e6 && keep.includes(ext))) {
+        const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(file); });
+        return { base64: b64, format: ext === 'jpeg' ? 'jpg' : ext };
+    }
+    const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(bmp.width * scale); cv.height = Math.round(bmp.height * scale);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    const data = cv.toDataURL('image/jpeg', 0.88);
+    return { base64: data.split(',')[1], format: 'jpg' };
+}
+
+async function uploadPending() {
+    const media = [];
+    let n = 0;
+    for (const p of S.pending) {
+        const { base64, format } = await prepareImage(p.file);
+        const name = `${Date.now()}_${++n}`;
+        const url = await api.uploadImage(base64, format, S.char.name, name);
+        media.push({ url, type: 'image', title: p.file.name, source: 'upload' });
+    }
+    return media;
+}
+
+async function toDataUrl(path) {
+    const r = await fetch('/' + String(path).replace(/^\//, ''), { cache: 'force-cache' });
+    if (!r.ok) throw new Error('missing');
+    const b = await r.blob();
+    return await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(b); });
+}
+
+/** Turns messages with pictures into the multi-part format vision models expect. */
+async function inlineImages(messages) {
+    if (!messages.some(m => m.images?.length)) return messages.map(({ images, ...m }) => m);
+    const vision = await modelVision();
+    const out = [];
+    for (const { images, ...m } of messages) {
+        if (!images?.length || vision === false) { out.push(m); continue; }
+        const parts = [];
+        if (m.content) parts.push({ type: 'text', text: m.content });
+        for (const url of images) {
+            try { parts.push({ type: 'image_url', image_url: { url: await toDataUrl(url), detail: oai().inline_image_quality || 'auto' } }); }
+            catch { /* picture deleted from disk: skip it */ }
+        }
+        out.push(parts.length ? { ...m, content: parts } : m);
+    }
+    return out;
+}
+
+function openLightbox(src) {
+    const lb = $('#lightbox');
+    lb.querySelector('img').src = src;
+    lb.hidden = false;
+}
+
+// ------------------------------------------------------------------------
 // Chat tree
 // ------------------------------------------------------------------------
 const TREE = { view: { x: 0, y: 0, k: 1 }, data: null, sel: null };
@@ -1668,6 +1814,12 @@ async function boot() {
         }
     });
     setupTreeGestures();
+    $('#image-input').addEventListener('change', (e) => { addPending([...e.target.files]); e.target.value = ''; });
+    $('#lightbox').addEventListener('click', () => { $('#lightbox').hidden = true; });
+    $('#input').addEventListener('paste', (e) => {
+        const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
+        if (files.length) { e.preventDefault(); addPending(files); }
+    });
     window.addEventListener('hashchange', route);
     window.addEventListener('beforeunload', () => { if (saveTimer) saveChatNow(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveChatNow(); });
