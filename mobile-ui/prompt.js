@@ -35,13 +35,21 @@ export function substitute(text, ctx) {
     };
     out = out.replace(/\{\{\/\/[\s\S]*?\}\}/g, '');
     out = out.replace(/\{\{noop\}\}/gi, '');
-    out = out.replace(/\{\{random(?::|::)([^}]*)\}\}/gi, (_, list) => {
+    out = out.replace(/\{\{random(?:::|:)([^}]*)\}\}/gi, (_, list) => {
         const items = list.includes('::') ? list.split('::') : list.split(',');
         return items[Math.floor(Math.random() * items.length)]?.trim() ?? '';
     });
-    out = out.replace(/\{\{roll:?\s*(\d*)d(\d+)\}\}/gi, (_, n, d) => {
-        let sum = 0;
-        for (let i = 0; i < (Number(n) || 1); i++) sum += 1 + Math.floor(Math.random() * Number(d));
+    // {{roll:1d20}}, {{roll::1d20}}, {{roll 2d6+3}}, {{roll:20}} (= 1d20), like SillyTavern.
+    out = out.replace(/\{\{roll(?:::?|\s)\s*([^}]*?)\s*\}\}/gi, (m, expr) => {
+        const e = expr.replace(/\s+/g, '').toLowerCase();
+        const dice = e.match(/^(\d*)d(\d+)([+-]\d+)?$/);
+        const plain = e.match(/^(\d+)$/);
+        if (!dice && !plain) return m;
+        const n = dice ? (Number(dice[1]) || 1) : 1;
+        const d = Number(dice ? dice[2] : plain[1]);
+        if (!(d > 0) || n > 1000) return m;
+        let sum = dice?.[3] ? Number(dice[3]) : 0;
+        for (let i = 0; i < n; i++) sum += 1 + Math.floor(Math.random() * d);
         return String(sum);
     });
     for (let pass = 0; pass < 2; pass++) {
