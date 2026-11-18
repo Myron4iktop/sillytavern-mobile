@@ -751,6 +751,7 @@ function autoGrow() {
 // Sheets
 // ------------------------------------------------------------------------
 function openSheet(content, { tall = false } = {}) {
+    S.sheetGuard = null;
     const body = $('#sheet-body');
     body.textContent = '';
     body.append(content);
@@ -760,8 +761,11 @@ function openSheet(content, { tall = false } = {}) {
     body.scrollTop = 0;
 }
 
-function closeSheet(silent = false) {
+function closeSheet(silent = false, force = false) {
     if ($('#sheet').hidden) return;
+    // An open editor with unsaved changes can ask to stay open once.
+    if (S.sheetGuard && !force && !silent && !S.sheetGuard()) return;
+    S.sheetGuard = null;
     $('#sheet').hidden = true;
     $('#scrim').hidden = true;
     if (!silent && S.char && location.hash.startsWith('#/chat/')) renderChatHeader();
@@ -983,16 +987,19 @@ function charInfoSheet() {
     const c = S.char;
     const block = (title, text) => text && text.trim() ? [el('h3', {}, title), el('div', { class: 'info-block' }, text)] : [];
     openSheet(el('div', {},
-        el('div', { class: 'char-info-hero' }, el('img', { src: api.avatarThumb(c.avatar), alt: '' }),
+        el('div', { class: 'char-info-hero' }, el('img', { src: api.avatarThumb(c.avatar) + '&t=' + (S.picStamp || 0), alt: '' }),
             el('div', {}, el('b', {}, c.name), el('div', { class: 'hint' }, (c.tags || []).join(', ')))),
+        el('div', { class: 'btn-row', style: 'margin-bottom:6px' },
+            el('button', { class: 'btn primary', onclick: () => characterEditor() }, 'Edit character'),
+            el('button', { class: 'btn', onclick: () => exportCharacterSheet() }, 'Export')),
         ...block('Creator notes', c.data?.creator_notes || c.creatorcomment),
         ...block('Description', c.description),
         ...block('Personality', c.personality),
         ...block('Scenario', c.scenario),
-        el('h3', {}, 'Manage'),
-        el('p', { class: 'hint' }, 'Edit the card, lorebook or avatar in the full SillyTavern interface.'),
+        el('h3', {}, 'More'),
+        el('p', { class: 'hint' }, 'Lorebooks and other extras are edited in the full SillyTavern interface.'),
         el('div', { class: 'btn-row' },
-            el('button', { class: 'btn', onclick: () => openFullUi() }, 'Edit in full UI'),
+            el('button', { class: 'btn', onclick: () => openFullUi() }, 'Open full UI'),
             el('button', {
                 class: 'btn danger', onclick: async (ev) => {
                     if (!confirmTwice(ev.currentTarget, 'Tap again to delete')) return;
@@ -1004,6 +1011,167 @@ function charInfoSheet() {
                     toast('Character deleted');
                 },
             }, 'Delete character'))), { tall: true });
+}
+
+function saveBlob(name, blob) {
+    if (window.AndroidBridge?.saveFile) {
+        const fr = new FileReader();
+        fr.onload = () => window.AndroidBridge.saveFile(name, String(fr.result).split(',')[1], blob.type || 'application/octet-stream');
+        fr.readAsDataURL(blob);
+        return;
+    }
+    const a = el('a', { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a); a.click(); a.remove();
+    toast(`Downloaded ${name}`);
+}
+
+function exportCharacterSheet() {
+    const c = S.char;
+    const base = c.name.replace(/[\\/:*?"<>|]/g, '_');
+    const run = async (format) => {
+        try {
+            const blob = await api.exportCharacter(c.avatar, format);
+            saveBlob(`${base}.${format}`, blob);
+            closeSheet(true);
+        } catch (e) { toast(e.message, 4000); }
+    };
+    openSheet(el('div', {},
+        el('h2', {}, `Export ${c.name}`),
+        el('div', { class: 'action-list' },
+            el('button', { class: 'list-item', onclick: () => run('png') },
+                el('div', { class: 'li-main' }, el('b', {}, 'Character card (.png)'), el('span', {}, 'The picture with the whole card inside. Works in SillyTavern, Chub and most other apps.'))),
+            el('button', { class: 'list-item', onclick: () => run('json') },
+                el('div', { class: 'li-main' }, el('b', {}, 'Card data (.json)'), el('span', {}, 'Just the text, without the picture.')))),
+        el('p', { class: 'hint' }, window.AndroidBridge ? 'Saved to Downloads/SillyTavern on your phone.' : '')));
+}
+
+function characterEditor() {
+    const c = S.char;
+    const d = c.data || {};
+    const fields = {};
+    let dirty = false;
+    const markDirty = () => { dirty = true; status.className = 'status-line'; status.textContent = 'Unsaved changes'; };
+    const tokCount = (t) => Math.ceil((t || '').length / 3.35);
+
+    const text = (key, label, value, { rows = 4, tall = false, hint = '', counted = false } = {}) => {
+        const ta = el('textarea', { rows, class: tall ? 'tall' : '' });
+        ta.value = value || '';
+        const tok = counted ? el('span', { class: 'tok' }, `~${tokCount(ta.value)} tokens`) : null;
+        ta.addEventListener('input', () => { markDirty(); if (tok) tok.textContent = `~${tokCount(ta.value)} tokens`; });
+        fields[key] = ta;
+        return el('label', { class: 'field' }, el('span', {}, label, tok), hint ? el('div', { class: 'hint', style: 'margin:-2px 0 6px' }, hint) : null, ta);
+    };
+    const line = (key, label, value, attrs = {}) => {
+        const inp = el('input', { value: value ?? '', ...attrs });
+        inp.addEventListener('input', markDirty);
+        fields[key] = inp;
+        return el('label', { class: 'field' }, el('span', {}, label), inp);
+    };
+
+    // Alternate greetings: a growable list.
+    const greetBox = el('div');
+    const greetings = [...(d.alternate_greetings || [])];
+    const drawGreetings = () => {
+        greetBox.textContent = '';
+        greetings.forEach((g, i) => {
+            const ta = el('textarea', { rows: 4 });
+            ta.value = g;
+            ta.addEventListener('input', () => { greetings[i] = ta.value; markDirty(); });
+            greetBox.append(el('div', { class: 'field greet' }, el('span', {}, `Greeting ${i + 2}`),
+                el('button', { class: 'icon-btn', 'aria-label': `Remove greeting ${i + 2}`, onclick: (e) => { e.preventDefault(); greetings.splice(i, 1); markDirty(); drawGreetings(); } }, icon(ICONS.trash)), ta));
+        });
+        greetBox.append(el('button', { class: 'btn small', style: 'margin-bottom:14px', onclick: () => { greetings.push(''); markDirty(); drawGreetings(); } }, 'Add a greeting'));
+    };
+    drawGreetings();
+
+    const dp = d.extensions?.depth_prompt || {};
+    const roleSel = el('select', {}, ...['system', 'user', 'assistant'].map(r => el('option', { value: r, selected: (dp.role || 'system') === r || undefined }, r[0].toUpperCase() + r.slice(1))));
+    roleSel.addEventListener('change', markDirty);
+
+    const pic = el('input', { type: 'file', accept: 'image/*', hidden: true });
+    const picImg = el('img', { src: api.avatarThumb(c.avatar) + '&t=' + (S.picStamp || 0), alt: '' });
+    let newPic = null;
+    pic.addEventListener('change', () => {
+        newPic = pic.files[0] || null;
+        if (newPic) { picImg.src = URL.createObjectURL(newPic); markDirty(); }
+    });
+
+    const status = el('p', { class: 'status-line' });
+    const save = async () => {
+        const v = (k) => fields[k].value;
+        const name = v('name').trim();
+        if (!name) { status.className = 'status-line err'; status.textContent = 'The character needs a name.'; return; }
+        const tags = v('tags').split(',').map(t => t.trim()).filter(Boolean);
+        const depthPrompt = { prompt: v('depth_prompt'), depth: Math.max(0, Number(v('depth_depth')) || 0), role: roleSel.value };
+        const update = {
+            name, description: v('description'), personality: v('personality'), scenario: v('scenario'),
+            first_mes: v('first_mes'), mes_example: v('mes_example'), creatorcomment: v('creator_notes'), tags,
+            data: {
+                name, description: v('description'), personality: v('personality'), scenario: v('scenario'),
+                first_mes: v('first_mes'), mes_example: v('mes_example'), creator_notes: v('creator_notes'),
+                system_prompt: v('system_prompt'), post_history_instructions: v('post_history_instructions'),
+                alternate_greetings: greetings.filter(g => g.trim()), tags,
+                creator: v('creator'), character_version: v('character_version'),
+                extensions: { depth_prompt: depthPrompt },
+            },
+        };
+        status.className = 'status-line'; status.textContent = 'Saving…';
+        try {
+            await api.updateCharacter(c.avatar, update);
+            if (newPic) { await api.changeCharacterPicture(c.avatar, newPic); S.picStamp = Date.now(); }
+            const fresh = await api.getCharacter(c.avatar);
+            Object.assign(S.char, fresh);
+            const listed = S.chars.find(x => x.avatar === c.avatar);
+            if (listed) Object.assign(listed, { name: fresh.name, description: fresh.description, tags: fresh.tags, data: fresh.data, creator_notes: fresh.data?.creator_notes });
+            dirty = false;
+            renderChatHeader();
+            if (newPic) { document.querySelectorAll('img').forEach(im => { if (im.src.includes(encodeURIComponent(c.avatar))) im.src = api.avatarThumb(c.avatar) + '&t=' + S.picStamp; }); newPic = null; }
+            status.className = 'status-line ok'; status.textContent = 'Saved';
+            toast('Character saved');
+        } catch (e) {
+            status.className = 'status-line err'; status.textContent = e.message;
+        }
+    };
+
+    const root = el('div', { class: 'editor' },
+        el('div', { class: 'char-info-hero' },
+            el('button', { class: 'pic-btn', 'aria-label': 'Change picture', onclick: () => pic.click() }, picImg, el('span', {}, 'Change')),
+            el('div', { style: 'flex:1;min-width:0' }, line('name', 'Name', c.name))),
+        pic,
+        text('description', 'Description', c.description, { rows: 8, tall: true, counted: true, hint: 'Who the character is: appearance, background, how they act.' }),
+        text('first_mes', 'First message', c.first_mes, { rows: 6, counted: true, hint: 'How every new chat starts.' }),
+        el('h3', {}, 'Other greetings'),
+        el('p', { class: 'hint' }, 'Alternative first messages. Swipe the first message to switch between them.'),
+        greetBox,
+        text('personality', 'Personality', c.personality, { rows: 3, counted: true }),
+        text('scenario', 'Scenario', c.scenario, { rows: 3, counted: true }),
+        text('mes_example', 'Example dialogue', c.mes_example, { rows: 6, counted: true, hint: 'Start each example with <START>, then lines like {{user}}: … and {{char}}: …' }),
+        el('details', {},
+            el('summary', {}, 'Advanced'),
+            text('system_prompt', 'System prompt override', d.system_prompt, { rows: 4, hint: 'Replaces the preset’s main prompt for this character. {{original}} inserts the preset’s version.' }),
+            text('post_history_instructions', 'Post-history instructions', d.post_history_instructions, { rows: 4, hint: 'Sent after the chat history. {{original}} inserts the preset’s version.' }),
+            text('depth_prompt', 'Character note', dp.prompt, { rows: 3, hint: 'Inserted into the chat a few messages from the end, every turn.' }),
+            el('div', { class: 'field-row' }, line('depth_depth', 'Note depth', dp.depth ?? 4, { type: 'number', min: 0, inputmode: 'numeric' }),
+                el('label', { class: 'field' }, el('span', {}, 'Note role'), roleSel)),
+            text('creator_notes', 'Creator’s notes', d.creator_notes || c.creatorcomment, { rows: 3, hint: 'Shown to people using the card; not sent to the model.' }),
+            line('tags', 'Tags (comma separated)', (d.tags || c.tags || []).join(', ')),
+            el('div', { class: 'field-row' }, line('creator', 'Creator', d.creator), line('character_version', 'Version', d.character_version))),
+        el('div', { class: 'save-bar' }, status,
+            el('button', { class: 'btn', onclick: () => tryClose() }, 'Close'),
+            el('button', { class: 'btn primary', onclick: save }, 'Save')));
+
+    let warned = false;
+    const canClose = () => {
+        if (!dirty || warned) return true;
+        warned = true;
+        status.className = 'status-line err';
+        status.textContent = 'Unsaved changes. Close again to discard.';
+        setTimeout(() => { warned = false; }, 3500);
+        return false;
+    };
+    const tryClose = () => { if (canClose()) closeSheet(false, true); };
+    openSheet(root, { tall: true });
+    S.sheetGuard = canClose;
 }
 
 function openFullUi() {

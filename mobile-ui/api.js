@@ -106,6 +106,30 @@ export async function setCharacterChat(avatar, chat) {
     return post('/api/characters/merge-attributes', { avatar, chat }, { raw: true });
 }
 
+/** Merges changed fields into the card (SillyTavern validates it as a V2 card). */
+export async function updateCharacter(avatar, update) {
+    const r = await post('/api/characters/merge-attributes', { avatar, ...update }, { raw: true });
+    if (!r.ok) {
+        let msg = '';
+        try { msg = (await r.json()).message || ''; } catch { try { msg = await r.text(); } catch { /* ignore */ } }
+        throw new Error('Saving failed' + (msg ? `: ${String(msg).slice(0, 160)}` : ''));
+    }
+}
+
+export async function changeCharacterPicture(avatar, file) {
+    const fd = new FormData();
+    fd.append('avatar', file);
+    fd.append('avatar_url', avatar);
+    await upload('/api/characters/edit-avatar', fd);
+}
+
+/** Returns the card as a Blob: 'png' (picture with the card inside) or 'json'. */
+export async function exportCharacter(avatar, format) {
+    const r = await post('/api/characters/export', { avatar_url: avatar, format }, { raw: true });
+    if (!r.ok) throw new Error(`Export failed (${r.status})`);
+    return r.blob();
+}
+
 export function avatarThumb(avatar) {
     return `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}`;
 }
