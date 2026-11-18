@@ -135,7 +135,7 @@ export function wireControls(body, hooks) {
                 notify();
             });
         } else {
-            const ev = (c.type === 'range' || c.tagName === 'TEXTAREA' || c.type === 'text' || c.type === 'number') ? 'input' : 'change';
+            const ev = (c.type === 'range' || c.tagName === 'TEXTAREA' || ['text', 'number', 'password', 'search', 'email', 'tel'].includes(c.type)) ? 'input' : 'change';
             c.addEventListener(ev, () => { showValue(c); notify(); });
             c.addEventListener('click', (e) => e.stopPropagation());
             if (c.type === 'range') showValue(c);

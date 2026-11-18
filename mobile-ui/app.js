@@ -2,16 +2,26 @@ import { DOMPurify, showdown } from '/lib.js';
 import * as api from './api.js';
 import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
 import { buildTree, layoutTree, pathMessages, groupAlternatives } from './tree.js';
+import { EXAMPLES } from './examples.js';
 import { wireControls, writeStateToSource, mountApps, writeAppState, compactHtml, hasApps } from './interactive.js';
 
 export const GUIDE_HTML = `<interactive_html>
 You may put interactive HTML into replies when it fits the scene: menus, shops, phone or terminal screens, character sheets, choices, control panels.
 - Write plain HTML with inline style="" attributes straight into the reply. No Markdown code fences, no <script>, no global <style>.
-- Make it usable: <button> for choices and actions; <input type="range" min="" max="" step="" value=""> for amounts and intensity; <input type="checkbox">, <select> with <option>, <input type="text"> where they fit. Give every control a short clear label (a <label> or aria-label).
+- Make it usable: <button> for choices and actions; <input type="range" min="" max="" step="" value=""> for amounts and intensity; <input type="checkbox">, <select> with <option>. Give every control a short clear label (a <label> or aria-label).
+- Let {{user}} write in their own words where it fits the scene: <input type="text"> for a note, a reply on a screen, a word to someone (a barkeep, a guard, a contact in a chat app). Use <input type="password"> for codes, PINs and passwords on doors, terminals, safes and phones. Whatever {{user}} types arrives in the [Chose: …] line; judge it in the story (a wrong code fails, a rude note gets a reaction).
 - Mobile first: width 100%, nothing wider than 360px, readable contrast, touch-friendly sizes.
 - When {{user}} uses a card, their next message starts with a line like [Chose: Deliver to Jacuzzi; Volume: 7 (0–10)]. Treat it as their action and continue the story from it. Used controls show in the earlier HTML as data-chosen="true", checked, selected or an updated value; don't repeat a finished card unless asked.
 - Use cards when they add something. Most replies stay prose.
 </interactive_html>`;
+
+export const GUIDE_COMBAT = `<combat_hud>
+A fight is happening or about to start. While it lasts, end every reply with a combat HUD card in plain interactive HTML (like the example below, styled to fit the scene):
+- Bars for HP and other resources of {{user}} and of each enemy (a filled <div> with width as a percentage). Carry the numbers over from the previous HUD and change them by what happened this turn.
+- A <select> for the target, an <input type="range"> for effort or risk, and 3–6 action <button>s that fit the situation and {{user}}'s abilities (attack, defend, item, spell, talk, flee…).
+- A short line of what changed this turn (damage dealt and taken, status effects).
+When {{user}} answers with [Chose: …], resolve that action fairly, including bad outcomes. When the fight ends, say how it ended and stop showing the HUD.
+</combat_hud>`;
 
 export const GUIDE_APPS = `<interactive_apps>
 When a scene needs real logic (mini-games, inventories, puzzles, shops with totals, dice tables), you may write a small self-contained app in a fenced code block that starts with \`\`\`html. It runs in a sandbox: inline <script> and <style> work; there is no network and no files from URLs (use emoji, CSS, inline SVG or data: URIs).
@@ -54,6 +64,7 @@ const ICONS = {
     chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/>',
     image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/>',
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    swords: '<path d="M4 4l9 9M4 4h4M4 4v4M20 4l-9 9M20 4h-4M20 4v4M9 15l-3 3M15 15l3 3M6 21l-2-2M18 21l2-2"/>',
     tree: '<circle cx="12" cy="4" r="2"/><circle cx="6" cy="13" r="2"/><circle cx="18" cy="13" r="2"/><circle cx="18" cy="21" r="1.6"/><path d="M12 6v3M12 9l-6 2M12 9l6 2M18 15v4"/>',
     branch: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/>',
 };
@@ -90,6 +101,9 @@ const ui = () => {
     u.appGuideText ??= GUIDE_APPS;
     u.compactOld ??= false;
     u.compactKeep ??= 3;
+    u.examplesOn ??= false;
+    u.combatOn ??= false;
+    u.combatText ??= GUIDE_COMBAT;
     return u;
 };
 const pu = () => (S.settings.power_user ??= {});
@@ -371,7 +385,7 @@ function renderText(text) {
 function renderChatHeader() {
     $('#chat-avatar').src = api.avatarThumb(S.char.avatar);
     $('#chat-name').textContent = S.char.name;
-    $('#chat-sub').textContent = `${modelLabel()} · ${currentPersona().name}`;
+    $('#chat-sub').textContent = `${modelLabel()} · ${currentPersona().name}${S.settings && ui().combatOn && ui().interactive ? ' · ⚔️ combat HUD' : ''}`;
 }
 
 function lastCharIndex() {
@@ -900,6 +914,13 @@ function toolsSheet() {
         items.push(actionItem('play', 'Get a reply', () => generate('normal')));
     }
     items.push(actionItem('plus', 'New chat', () => startNewChat()));
+    items.push(actionItem('swords', ui().combatOn ? 'Combat HUD: on (tap to turn off)' : 'Combat HUD: off (tap to turn on)', () => {
+        const u = ui();
+        u.combatOn = !u.combatOn;
+        persistSettings();
+        renderChatHeader();
+        toast(u.combatOn ? 'Combat HUD on. Replies will end with a fight HUD.' : 'Combat HUD off');
+    }));
     items.push(actionItem('chat', 'All chats with ' + S.char.name, () => chatsSheet()));
     items.push(actionItem('tree', 'Chat tree', () => { location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); }));
     openSheet(el('div', { class: 'action-list' }, ...items));
@@ -1636,6 +1657,11 @@ function advancedTab(box) {
             tg('Tell the model it can use interactive elements', 'guideOn'),
             guideCard('Interactive HTML guide', 'guideText', GUIDE_HTML, 'Added before the chat when the switch above is on. Copy it into your preset if you prefer.'),
             guideCard('Apps guide', 'appGuideText', GUIDE_APPS, 'Added too when apps are on.'),
+            tg(`Show the model example cards (${EXAMPLE_KEYS.map(k => EXAMPLES[k].name).join(', ')})`, 'examplesOn'),
+            el('p', { class: 'hint' }, `Helps models that make plain or broken cards. About ${Math.round(EXAMPLE_KEYS.reduce((n, k) => n + EXAMPLES[k].html.length, 0) / 3.35 / 100) * 100} tokens with every message while on.`),
+            tg('Combat HUD', 'combatOn', () => { if (S.char) renderChatHeader(); }),
+            el('p', { class: 'hint' }, `Asks for a fight HUD with bars and actions at the end of every reply. Turn it on before a fight and off after; it's also in the + menu in chats. About ${Math.round((EXAMPLES.hud.html.length + GUIDE_COMBAT.length) / 3.35 / 100) * 100} tokens per message while on.`),
+            guideCard('Combat HUD instructions', 'combatText', GUIDE_COMBAT, 'Sent with the HUD example card while Combat HUD is on.'),
             tg('Send older cards as short text', 'compactOld'),
             el('label', { class: 'toggle' }, el('span', {}, 'Keep full HTML for the last … messages'), keep),
             el('p', { class: 'hint' }, 'Short text keeps labels, values and choices but drops styling, which saves tokens in long chats.'));
@@ -1722,10 +1748,25 @@ function compactHistory(history) {
     });
 }
 
+const EXAMPLE_KEYS = ['parchment', 'glass', 'aero'];
+
+function examplesBlock() {
+    const parts = EXAMPLE_KEYS.map(k => `<!-- ${EXAMPLES[k].name}: ${EXAMPLES[k].note} -->\n${EXAMPLES[k].html}`);
+    return `<interactive_examples>\nReference cards showing well-made interactive HTML in three different looks. Copy the technique (inline styles, labelled controls, text and password fields, compact mobile layout), not the content; invent a look that fits the current scene.\n\n${parts.join('\n\n')}\n</interactive_examples>`;
+}
+
+function combatBlock(u) {
+    return `${u.combatText}\n<combat_hud_example>\n${EXAMPLES.hud.html}\n</combat_hud_example>`;
+}
+
 function addInteractiveGuide(messages, ctx) {
     const u = ui();
-    if (!u.guideOn) return messages;
-    const text = [u.guideText, u.scripts ? u.appGuideText : ''].filter(t => t && t.trim()).map(t => substitute(t, ctx)).join('\n\n');
+    const text = [
+        u.guideOn ? u.guideText : '',
+        u.guideOn && u.scripts ? u.appGuideText : '',
+        u.examplesOn ? examplesBlock() : '',
+        u.combatOn && u.interactive ? combatBlock(u) : '',
+    ].filter(t => t && t.trim()).map(t => substitute(t, ctx)).join('\n\n');
     if (!text) return messages;
     const marker = oai().new_chat_prompt || '[Start a new Chat]';
     const at = messages.findIndex(x => x.role === 'system' && x.content === marker);

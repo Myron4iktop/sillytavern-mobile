@@ -12,6 +12,8 @@ export const EXAMPLES = {
 <input type="range" min="16" max="30" value="22" aria-label="Temperature" style="width:100%">
 <label style="display:flex;justify-content:space-between;align-items:center;margin:12px 0;font-size:14px">Mood lighting <input type="checkbox" checked aria-label="Mood lighting"></label>
 <select aria-label="Music" style="width:100%;padding:8px;border-radius:10px;background:rgba(255,255,255,.08);color:#eef0ff;border:1px solid rgba(255,255,255,.2)"><option>Lo-fi rain</option><option>Jazz bar</option><option>Silence</option></select>
+<label style="display:block;font-size:14px;margin:12px 0 4px">Door PIN</label>
+<input type="password" inputmode="numeric" aria-label="Door PIN" placeholder="••••" style="width:100%;padding:8px;border-radius:10px;background:rgba(255,255,255,.08);color:#eef0ff;border:1px solid rgba(255,255,255,.2);letter-spacing:4px">
 <div style="display:flex;gap:8px;margin-top:14px">
 <button style="flex:1;padding:10px;border-radius:12px;border:0;background:#8f9dff;color:#14162b;font-weight:600">Apply</button>
 <button style="flex:1;padding:10px;border-radius:12px;border:1px solid rgba(255,255,255,.3);background:none;color:#eef0ff">Cancel</button>
