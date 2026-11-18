@@ -1649,7 +1649,7 @@ function advancedTab(box) {
         const log = el('div', { class: 'mono', hidden: true });
         box.append(el('h3', {}, 'App'),
             el('div', { class: 'btn-row' },
-                el('button', { class: 'btn', onclick: () => { log.hidden = !log.hidden; log.textContent = window.AndroidBridge.serverLog(); log.scrollTop = log.scrollHeight; } }, 'Server log'),
+                el('button', { class: 'btn', onclick: () => { log.hidden = !log.hidden; Promise.resolve(window.AndroidBridge.serverLog()).then(t => { log.textContent = t; log.scrollTop = log.scrollHeight; }); } }, 'Server log'),
                 el('button', { class: 'btn', onclick: () => window.AndroidBridge.restartServer() }, 'Restart server')),
             log);
     }

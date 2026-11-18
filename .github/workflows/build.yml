@@ -24,6 +24,25 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Load signing key from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.STM_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.STM_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.STM_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.STM_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::STM_KEYSTORE_B64 secret not set; signing with the committed fallback keystore."
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/stm.keystore"
+          {
+            echo "STM_KEYSTORE_FILE=$RUNNER_TEMP/stm.keystore"
+            echo "STM_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "STM_KEY_ALIAS=$KEY_ALIAS"
+            echo "STM_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
       - name: Prepare SillyTavern + Node runtime (arm64)
         run: bash scripts/prepare_st.sh
 
@@ -47,6 +66,7 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
           ABI: x86_64
+          STM_TEST_AUTH_PASSWORD: smoke-test-only
         run: gradle assembleRelease --no-daemon
       - run: cp android/app/build/outputs/apk/release/app-release.apk out/test-x86_64.apk
 
