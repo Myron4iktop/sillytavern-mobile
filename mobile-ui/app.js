@@ -1,7 +1,7 @@
 import { DOMPurify, showdown } from '/lib.js';
 import * as api from './api.js';
 import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
-import { buildTree, layoutTree, pathMessages } from './tree.js';
+import { buildTree, layoutTree, pathMessages, groupAlternatives } from './tree.js';
 import { wireControls, writeStateToSource, mountApps, writeAppState, compactHtml, hasApps } from './interactive.js';
 
 export const GUIDE_HTML = `<interactive_html>
@@ -1880,8 +1880,9 @@ async function openTree() {
         chats.push(...batch);
     }
     const tree = buildTree(chats);
+    const stacks = groupAlternatives(tree.root, (n) => n.on.some(r => r.file === S.chatFile));
     const { cols, maxDepth } = layoutTree(tree.root);
-    TREE.data = { ...tree, chatsByFile: new Map(chats.map(c => [c.file, c])) };
+    TREE.data = { ...tree, stacks, chatsByFile: new Map(chats.map(c => [c.file, c])) };
     TREE.sel = null;
     const branches = tree.nodes.filter(n => n.children.size > 1).length;
     $('#tree-sub').textContent = `${chats.length} chat${chats.length === 1 ? '' : 's'} · ${tree.nodes.length} messages · ${branches} branch point${branches === 1 ? '' : 's'}`;
@@ -1912,7 +1913,7 @@ function drawTree(cols, maxDepth) {
     const dots = document.createElementNS(NS, 'g');
     const charImg = api.avatarThumb(S.char.avatar);
     const userImg = api.personaThumb(S.settings.user_avatar);
-    for (const n of nodes) {
+    for (const n of [...nodes.filter(x => !x.hidden), ...TREE.data.stacks]) {
         const [x, y] = treeXY(n);
         if (n.parent && n.parent !== root) {
             const [px, py] = treeXY(n.parent);
@@ -1926,6 +1927,17 @@ function drawTree(cols, maxDepth) {
         g.setAttribute('class', `node ${n.isUser ? 'user' : 'char'}${isCur(n) ? ' cur' : ''}${!n.on.length ? ' alt' : ''}`);
         g.dataset.id = n.id;
         g.setAttribute('transform', `translate(${x},${y})`);
+        if (n.isStack) {
+            g.setAttribute('class', `node stack ${n.isUser ? 'user' : 'char'}`);
+            const href = n.isUser ? userImg : charImg;
+            g.innerHTML = `<circle class="ring back" r="${R}" cx="5" cy="-3"/><circle class="ring back" r="${R}" cx="2.5" cy="-1.5"/>`
+                + `<circle class="ring" r="${R}"/>`
+                + (useImages ? `<image href="${href}" x="${-R + 2}" y="${-R + 2}" width="${2 * R - 4}" height="${2 * R - 4}" clip-path="url(#cc)" preserveAspectRatio="xMidYMid slice" opacity=".55"/>` : '')
+                + `<circle class="badge" r="8" cx="${R - 1}" cy="${R - 2}"/><text class="badge-t" x="${R - 1}" y="${R + 1.5}" text-anchor="middle">${n.members.length}</text>`
+                + `<circle class="hit" r="${R + 6}"/>`;
+            dots.append(g);
+            continue;
+        }
         let inner = `<circle class="ring" r="${R}"/>`;
         if (useImages) {
             const href = n.isUser ? userImg : charImg;
@@ -1933,7 +1945,7 @@ function drawTree(cols, maxDepth) {
         } else if (n.isUser) {
             inner += `<circle class="u" r="${R - 4}"/>`;
         }
-        inner += `<circle r="${R + 8}" fill="transparent"/>`;
+        inner += `<circle class="hit" r="${R + 6}"/>`;
         g.innerHTML = inner;
         dots.append(g);
     }
@@ -1980,6 +1992,7 @@ function setupTreeGestures() {
     let moved = 0;
     let last = null;
     view.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.tree-zoom, .tree-legend')) return;
         view.setPointerCapture(e.pointerId);
         pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pts.size === 1) { moved = 0; last = null; }
@@ -2016,7 +2029,7 @@ function setupTreeGestures() {
         if (pts.size === 0 && moved < 10 && e.type === 'pointerup') {
             const hit = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.closest?.('.node'));
             const g = hit?.closest('.node');
-            if (g) previewNode(Number(g.dataset.id));
+            if (g) { const id = Number(g.dataset.id); if (id < 0) stackSheet(id); else previewNode(id); }
         }
     };
     view.addEventListener('pointerup', up);
@@ -2030,6 +2043,20 @@ function setupTreeGestures() {
     $('#btn-zoom-out').addEventListener('click', () => zoomAt(1 / 1.3, view.clientWidth / 2, view.clientHeight / 2));
     $('#btn-tree-current').addEventListener('click', () => focusCurrent());
     $('#btn-tree-back').addEventListener('click', () => { if (history.length > 1) history.back(); else location.hash = '#/chat/' + encodeURIComponent(S.char.avatar); });
+}
+
+function stackSheet(id) {
+    const st = TREE.data.stacks.find(x => x.id === id);
+    if (!st) return;
+    const who = st.isUser ? (currentPersona().name || 'You') : S.char.name;
+    const img = st.isUser ? api.personaThumb(S.settings.user_avatar) : api.avatarThumb(S.char.avatar);
+    openSheet(el('div', {},
+        el('h2', {}, `${st.members.length} other versions`),
+        el('p', { class: 'hint' }, `Alternative replies by ${who} at message ${st.depth + 1} that no chat continues from. Tap one to read it or continue from it.`),
+        ...st.members.map((n, k) => el('button', { class: 'list-item', onclick: () => previewNode(n.id) },
+            el('img', { src: img, alt: '' }),
+            el('div', { class: 'li-main' }, el('b', {}, `Version ${k + 1}`), el('span', {}, n.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 110) || '(empty)'))))),
+    { tall: st.members.length > 5 });
 }
 
 function previewNode(id) {

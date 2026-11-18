@@ -58,6 +58,31 @@ export function buildTree(chats) {
     return { root, nodes };
 }
 
+/**
+ * Three or more unused alternatives (swipes nobody continued from) of the same message
+ * collapse into one "stack" node, so a message with ten swipes takes one slot, not ten.
+ * Alternatives that belong to the current chat are never hidden.
+ */
+export function groupAlternatives(root, isCurrent, min = 3) {
+    const stacks = [];
+    const visit = (n) => {
+        const kids = [...n.children.entries()];
+        const alts = kids.filter(([, c]) => !c.children.size && !c.on.length && !isCurrent(c));
+        if (alts.length >= min) {
+            const stack = {
+                id: -(stacks.length + 1), isStack: true, parent: n, depth: n.depth + 1,
+                isUser: alts[0][1].isUser, members: alts.map(([, c]) => c), children: new Map(), on: [], swipes: [],
+            };
+            for (const [k, c] of alts) { n.children.delete(k); c.hidden = true; }
+            n.children.set('stack', stack);
+            stacks.push(stack);
+        }
+        for (const c of n.children.values()) if (!c.isStack) visit(c);
+    };
+    visit(root);
+    return stacks;
+}
+
 /** Simple tidy layout: leaves get consecutive columns, parents sit over their children. */
 export function layoutTree(root) {
     let col = 0;
@@ -66,7 +91,8 @@ export function layoutTree(root) {
         const kids = [...n.children.values()];
         // Keep the longest branch straight down (like the trunk on Chub).
         kids.sort((a, b) => subtreeHeight(b) - subtreeHeight(a));
-        const rest = kids.slice(1);
+        // Short branches and stacks sit right next to the main line; big sub-branches go outward.
+        const rest = kids.slice(1).sort((a, b) => subtreeHeight(a) - subtreeHeight(b));
         const left = rest.filter((_, i) => i % 2 === 1).reverse();
         const right = rest.filter((_, i) => i % 2 === 0);
         const ordered = kids.length ? [...left, kids[0], ...right] : [];
