@@ -16,6 +16,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.ConsoleMessage
+import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -24,8 +25,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
 
@@ -52,14 +59,25 @@ class MainActivity : Activity() {
             textZoom = 100
             setSupportZoom(false)
         }
-        web.addJavascriptInterface(Bridge(), "AndroidBridge")
+        installBridge()
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
                 android.util.Log.i("STWeb", "page finished: $url")
             }
 
+            // The local server asks for basic auth; answer it with this install's credentials
+            // so the user never sees a prompt. Only for our own server, never for other sites.
+            override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String?, realm: String?) {
+                if (host == "127.0.0.1" || host == "localhost") {
+                    handler.proceed(LocalAuth.USER, LocalAuth.password(this@MainActivity))
+                } else {
+                    super.onReceivedHttpAuthRequest(view, handler, host, realm)
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val url = req.url.toString()
+                if (url == RETRY_URL) { bridge.retry(); return true }
                 if (url.startsWith(base) || url.startsWith("data:") || url.startsWith("blob:")) return false
                 // External links open in the real browser.
                 try { startActivity(Intent(Intent.ACTION_VIEW, req.url)) } catch (_: Exception) {}
@@ -98,7 +116,7 @@ class MainActivity : Activity() {
         }
         web.setDownloadListener { url, _, contentDisposition, mime, _ ->
             val name = android.webkit.URLUtil.guessFileName(url, contentDisposition, mime)
-            if (url.startsWith("blob:") || url.startsWith("data:")) {
+            if (url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("$base/")) {
                 web.evaluateJavascript(
                     "(async()=>{const b=await (await fetch(${JSONObject.quote(url)})).blob();" +
                         "const r=new FileReader();r.onload=()=>AndroidBridge.saveFile(${JSONObject.quote(name)}," +
@@ -153,7 +171,7 @@ class MainActivity : Activity() {
                      padding:12px 22px;font-size:15px}
             </style></head><body>
             <div class="sp" id="sp"></div><h1>SillyTavern</h1><div id="s">Starting…</div>
-            <pre id="log"></pre><button id="b" onclick="AndroidBridge.retry()">Retry</button>
+            <pre id="log"></pre><button id="b" onclick="location.href='$RETRY_URL'">Retry</button>
             <script>
               function setStatus(s,log,failed){document.getElementById('s').textContent=s;
                 var l=document.getElementById('log');l.textContent=log;
@@ -163,6 +181,54 @@ class MainActivity : Activity() {
             </script></body></html>
         """.trimIndent()
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+    }
+
+    private val bridge = Bridge()
+
+    /**
+     * Exposes [Bridge] to the app's own pages only.
+     *
+     * addJavascriptInterface would inject the object into every frame, including the sandboxed
+     * iframes that run HTML apps written by the model or a character card. A web message
+     * listener plus a document-start script, both limited to the local server's origin, keep it
+     * out of those frames (a sandboxed iframe has an opaque "null" origin).
+     * Pages see the same window.AndroidBridge as before; only serverLog() now returns a Promise.
+     */
+    private fun installBridge() {
+        val origins = setOf(base)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) {
+            WebViewCompat.addWebMessageListener(web, "AndroidBridgePort", origins) {
+                    _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, reply: JavaScriptReplyProxy ->
+                if (!isMainFrame || sourceOrigin.toString().trimEnd('/') != base) return@addWebMessageListener
+                if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+                handleBridgeMessage(message.data ?: return@addWebMessageListener, reply)
+            }
+            WebViewCompat.addDocumentStartJavaScript(web, BRIDGE_SHIM, origins)
+        } else {
+            // Very old WebView without these features: fall back to the previous behaviour.
+            web.addJavascriptInterface(bridge, "AndroidBridge")
+        }
+    }
+
+    private fun handleBridgeMessage(raw: String, reply: JavaScriptReplyProxy) {
+        val msg = try { JSONObject(raw) } catch (_: Exception) { return }
+        val args = msg.optJSONArray("args") ?: JSONArray()
+        val result: String? = when (msg.optString("method")) {
+            "retry" -> { bridge.retry(); null }
+            "openFullUi" -> { bridge.openFullUi(); null }
+            "openMobileUi" -> { bridge.openMobileUi(); null }
+            // Off the UI thread, like the old @JavascriptInterface calls, so big exports don't stutter.
+            "saveFile" -> { val a = args; thread(name = "st-save") { bridge.saveFile(a.optString(0), a.optString(1), a.optString(2)) }; null }
+            "toast" -> { bridge.toast(args.optString(0)); null }
+            "serverLog" -> bridge.serverLog()
+            "restartServer" -> { bridge.restartServer(); null }
+            else -> null
+        }
+        if (msg.has("id") && msg.optBoolean("reply")) {
+            reply.postMessage(JSONObject().put("id", msg.optInt("id")).put("result", result ?: "").toString())
+        }
     }
 
     inner class Bridge {
@@ -224,7 +290,38 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun toast(msg: String) = Bridge().toast(msg)
+    private fun toast(msg: String) = bridge.toast(msg)
+
+    companion object {
+        private const val RETRY_URL = "stm-app://retry"
+
+        /** Defines window.AndroidBridge on the app's own pages, on top of the message port. */
+        private val BRIDGE_SHIM = """
+            (function () {
+              var port = window.AndroidBridgePort;
+              if (!port || window.AndroidBridge) return;
+              var seq = 0, pending = {};
+              port.onmessage = function (e) {
+                try { var m = JSON.parse(e.data); var cb = pending[m.id]; if (cb) { delete pending[m.id]; cb(m.result); } } catch (_) {}
+              };
+              function call(method, args, wantReply) {
+                var id = ++seq, p;
+                if (wantReply) p = new Promise(function (resolve) { pending[id] = resolve; });
+                port.postMessage(JSON.stringify({ id: id, method: method, args: args || [], reply: !!wantReply }));
+                return p;
+              }
+              window.AndroidBridge = Object.freeze({
+                retry: function () { call('retry'); },
+                openFullUi: function () { call('openFullUi'); },
+                openMobileUi: function () { call('openMobileUi'); },
+                saveFile: function (name, base64, mime) { call('saveFile', [String(name), String(base64), String(mime)]); },
+                toast: function (msg) { call('toast', [String(msg)]); },
+                serverLog: function () { return call('serverLog', [], true); },
+                restartServer: function () { call('restartServer'); }
+              });
+            })();
+        """.trimIndent()
+    }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

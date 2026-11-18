@@ -134,7 +134,14 @@ class ServerService : Service() {
                 "--configPath", File(files, "config.yaml").absolutePath,
                 "--dataRoot", dataDir.absolutePath,
                 "--port", PORT.toString(),
-                "--listen", "false",
+                // SillyTavern only enforces basic auth in "listen" mode, so listen is on,
+                // but bound to 127.0.0.1 only (IPv4 loopback, no IPv6): still unreachable
+                // from the network, exactly like before.
+                "--listen", "true",
+                "--listenAddressIPv4", "127.0.0.1",
+                "--enableIPv4", "true",
+                "--enableIPv6", "false",
+                "--basicAuthMode", "true",
                 "--browserLaunchEnabled", "false",
             )
             val pb = ProcessBuilder(cmd).directory(stDir).redirectErrorStream(true)
@@ -146,6 +153,12 @@ class ServerService : Service() {
             env["ST_PREBUILT_LIB"] = "1"
             env["FORCE_COLOR"] = "0"
             env["NODE_NO_WARNINGS"] = "1"
+            // Credentials go in through SillyTavern's env overrides, so config.yaml is never edited.
+            env["SILLYTAVERN_BASICAUTHUSER_USERNAME"] = LocalAuth.USER
+            env["SILLYTAVERN_BASICAUTHUSER_PASSWORD"] = LocalAuth.password(this)
+            env["SILLYTAVERN_PERUSERBASICAUTH"] = "false"
+            // Listen mode would otherwise start an access log of "new" IPs; only 127.0.0.1 ever connects.
+            env["SILLYTAVERN_LOGGING_ENABLEACCESSLOG"] = "false"
 
             val p = pb.start()
             process = p
@@ -178,6 +191,7 @@ class ServerService : Service() {
                 val c = URL("http://127.0.0.1:$PORT/csrf-token").openConnection() as HttpURLConnection
                 c.connectTimeout = 1000
                 c.readTimeout = 2000
+                c.setRequestProperty("Authorization", LocalAuth.header(this))
                 if (c.responseCode in 200..499) {
                     ready = true
                     status = "Ready"

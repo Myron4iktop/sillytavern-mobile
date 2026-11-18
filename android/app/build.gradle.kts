@@ -16,16 +16,21 @@ android {
         versionCode = ciVersionCode
         versionName = "1.19.0-m$ciVersionCode"
         ndk { abiFilters += listOf(System.getenv("ABI") ?: "arm64-v8a") }
+        // Only the emulator smoke-test build sets this; phone builds generate a random password per install.
+        buildConfigField("String", "TEST_AUTH_PASSWORD", "\"${System.getenv("STM_TEST_AUTH_PASSWORD") ?: ""}\"")
     }
 
     signingConfigs {
         create("shared") {
-            // A fixed key committed to this private repo so every CI build can
-            // install as an update over the previous one.
-            storeFile = file("signing.keystore")
-            storePassword = "stmobile"
-            keyAlias = "stmobile"
-            keyPassword = "stmobile"
+            // The same key must sign every build so new APKs install as updates.
+            // CI provides it from repository secrets (see .github/workflows/build.yml).
+            // The committed signing.keystore is only a fallback until those secrets exist;
+            // delete it (and its history) before the repository goes public.
+            val ksFile = System.getenv("STM_KEYSTORE_FILE")
+            storeFile = if (!ksFile.isNullOrEmpty()) file(ksFile) else file("signing.keystore")
+            storePassword = System.getenv("STM_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() } ?: "stmobile"
+            keyAlias = System.getenv("STM_KEY_ALIAS")?.takeIf { it.isNotEmpty() } ?: "stmobile"
+            keyPassword = System.getenv("STM_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: "stmobile"
         }
     }
 
