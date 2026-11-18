@@ -226,7 +226,8 @@ input.np { background: var(--bg); border: 1px solid var(--line); border-radius: 
 .tree-title { font: 600 17px/1.2 var(--serif); }
 .tree-sub { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-view { position: relative; flex: 1; overflow: hidden; touch-action: none; background: radial-gradient(circle at 50% 0, #221f2e, var(--bg) 70%); }
-.tree-canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.tree-canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.tree-canvas.moving { will-change: transform; }
 .tree-canvas svg { display: block; overflow: visible; stroke: none; }
 .tree-canvas .edge { stroke: #4a4461; stroke-width: 1.4; fill: none; }
 .tree-canvas .edge.cur { stroke: var(--lantern); stroke-width: 2.2; }

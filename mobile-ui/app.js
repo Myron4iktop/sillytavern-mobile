@@ -1890,12 +1890,41 @@ async function openTree() {
         $('#tree-view').append(el('div', { class: 'tree-empty' }, 'No messages yet.'));
         return;
     }
+    TREE.icons = {
+        char: await sharpIcon(api.avatarFull(S.char.avatar), api.avatarThumb(S.char.avatar)),
+        user: await sharpIcon('/User Avatars/' + encodeURIComponent(S.settings.user_avatar || ''), api.personaThumb(S.settings.user_avatar)),
+    };
     drawTree(cols, maxDepth);
     focusCurrent(true);
 }
 
 function treeXY(n) {
     return [40 + n.x * GAP_X, 30 + n.depth * GAP_Y];
+}
+
+/** A 192px square icon cut from the full picture, so dots stay sharp when zoomed in. */
+const iconCache = new Map();
+async function sharpIcon(fullUrl, fallback) {
+    if (iconCache.has(fullUrl)) return iconCache.get(fullUrl);
+    let out = fallback;
+    try {
+        const r = await fetch(fullUrl, { cache: 'force-cache' });
+        if (!r.ok) throw new Error();
+        const bmp = await createImageBitmap(await r.blob());
+        const size = 192;
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = size;
+        const side = Math.min(bmp.width, bmp.height);
+        // Portrait cards: take the top part, where the face usually is.
+        const sx = (bmp.width - side) / 2;
+        const sy = bmp.height > bmp.width ? Math.min((bmp.height - side) * 0.15, bmp.height - side) : 0;
+        const g = cv.getContext('2d');
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(bmp, sx, sy, side, side, 0, 0, size, size);
+        out = cv.toDataURL('image/webp', 0.9);
+    } catch { /* keep the thumbnail */ }
+    iconCache.set(fullUrl, out);
+    return out;
 }
 
 function drawTree(cols, maxDepth) {
@@ -1911,8 +1940,8 @@ function drawTree(cols, maxDepth) {
     const isCur = (n) => n.on.some(r => r.file === S.chatFile);
     const edges = document.createElementNS(NS, 'g');
     const dots = document.createElementNS(NS, 'g');
-    const charImg = api.avatarThumb(S.char.avatar);
-    const userImg = api.personaThumb(S.settings.user_avatar);
+    const charImg = TREE.icons?.char || api.avatarThumb(S.char.avatar);
+    const userImg = TREE.icons?.user || api.personaThumb(S.settings.user_avatar);
     for (const n of [...nodes.filter(x => !x.hidden), ...TREE.data.stacks]) {
         const [x, y] = treeXY(n);
         if (n.parent && n.parent !== root) {
@@ -1956,7 +1985,12 @@ function drawTree(cols, maxDepth) {
 
 function applyView() {
     const v = TREE.view;
-    $('#tree-canvas').style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
+    const cv = $('#tree-canvas');
+    cv.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
+    // Fast (layer) while moving, then redrawn sharp at the new zoom once it stops.
+    cv.classList.add('moving');
+    clearTimeout(applyView._t);
+    applyView._t = setTimeout(() => cv.classList.remove('moving'), 180);
 }
 
 function focusNode(n, k) {
