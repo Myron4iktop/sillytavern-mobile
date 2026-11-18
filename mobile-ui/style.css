@@ -259,3 +259,5 @@ input.np { background: var(--bg); border: 1px solid var(--line); border-radius: 
 :where(.msg-body) :where(button) { background: none; color: inherit; font: inherit; border: 1px solid currentColor; border-radius: 8px; padding: 6px 10px; }
 :where(.msg-body) :where(select, input[type=text], input[type=number], textarea) { background: transparent; color: inherit; font: inherit; border: 1px solid currentColor; border-radius: 8px; padding: 5px 8px; }
 :where(.msg-body) :where(option) { color: #1c1a26; background: #fff; }
+.msg-error.soup { display: flex; gap: 10px; align-items: center; justify-content: space-between; color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; margin: 2px 18px 14px; padding: 10px 12px; }
+.msg-error.soup .btn { flex-shrink: 0; }

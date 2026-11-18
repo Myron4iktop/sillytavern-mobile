@@ -3,6 +3,7 @@ import * as api from './api.js';
 import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
 import { buildTree, layoutTree, pathMessages, groupAlternatives } from './tree.js';
 import { EXAMPLES } from './examples.js';
+import { SoupWatch } from './soup.js';
 import { wireControls, writeStateToSource, mountApps, writeAppState, compactHtml, hasApps } from './interactive.js';
 
 export const GUIDE_HTML = `<interactive_html>
@@ -104,6 +105,8 @@ const ui = () => {
     u.examplesOn ??= false;
     u.combatOn ??= false;
     u.combatText ??= GUIDE_COMBAT;
+    u.soupGuard ??= true;
+    u.soupRetry ??= false;
     return u;
 };
 const pu = () => (S.settings.power_user ??= {});
@@ -565,7 +568,7 @@ function generationBody(messages) {
  * mode: 'normal' (new reply), 'swipe' (new version of last reply), 'regenerate' (replace current version),
  *       'continue' (extend last reply), 'impersonate' (write a user message into the input box)
  */
-async function generate(mode = 'normal') {
+async function generate(mode = 'normal', opts = {}) {
     if (S.busy) return;
     if (!isConnected()) { openSettings('connection'); toast('Set up a connection first'); return; }
     const persona = currentPersona();
@@ -637,11 +640,20 @@ async function generate(mode = 'normal') {
     let result = { text: '', reasoning: '' };
     let error = null;
     let lastPaint = 0;
+    // Gibberish guard: watches the thinking and the reply separately.
+    let soupHit = null;
+    const soupBase = S.messages.slice(-6).map(m => m.mes || '').join('\n');
+    const soup = ui().soupGuard ? { reasoning: new SoupWatch(soupBase), text: new SoupWatch(soupBase) } : null;
     try {
         result = await api.generate(generationBody(messages), {
             signal: ctrl.signal,
             onDelta: ({ text, reasoning }) => {
                 result = { text, reasoning };
+                if (soup && !soupHit) {
+                    const r = soup.reasoning.check(reasoning);
+                    const t = r ? null : soup.text.check(text);
+                    if (r || t) { soupHit = { field: r ? 'reasoning' : 'text', cutAt: (r || t).cutAt }; ctrl.abort(); return; }
+                }
                 if (mode === 'impersonate') { $('#input').value = text; autoGrow(); return; }
                 const now = performance.now();
                 if (now - lastPaint < 60) return;
@@ -674,6 +686,19 @@ async function generate(mode = 'normal') {
         return;
     }
 
+    if (soupHit) {
+        result[soupHit.field] = (result[soupHit.field] || '').slice(0, soupHit.cutAt).replace(/\s+$/, '');
+        const where = soupHit.field === 'reasoning' ? 'thinking' : 'reply';
+        if (!result.text) {
+            error = new Error(`Stopped: the model's ${where} turned into gibberish, so nothing usable came back.`);
+            error.soup = true;
+        }
+    }
+    const retrySoup = () => generate(mode === 'continue' || mode === 'regenerate' ? mode : (S.messages.at(-1)?.is_user ? 'normal' : 'swipe'), { soupRetried: true });
+    const soupNote = (msg) => el('div', { class: 'msg-error soup' }, el('span', {}, msg),
+        el('button', { class: 'btn small', onclick: (e) => { e.currentTarget.parentElement.remove(); retrySoup(); } }, 'Try again'));
+    const autoRetry = soupHit && ui().soupRetry && !opts.soupRetried;
+
     let text = result.text || '';
     if (mode !== 'continue') text = text.replace(/^\s+/, '');
     target.mes = (base + text).replace(/\s+$/, '');
@@ -690,9 +715,10 @@ async function generate(mode = 'normal') {
             target.mes = target.swipes[target.swipe_id];
         }
         renderMessages();
-        $('#messages').append(el('div', { class: 'msg-error' }, error.message));
+        $('#messages').append(error.soup ? soupNote(error.message) : el('div', { class: 'msg-error' }, error.message));
         scrollToEnd();
         if (mode === 'regenerate') saveChatSoon();
+        if (autoRetry) { toast('The model went off the rails. Trying once more…'); retrySoup(); }
         return;
     }
 
@@ -704,11 +730,14 @@ async function generate(mode = 'normal') {
     target.gen_finished = finished;
     target.extra.model = conn().model;
     target.extra.api = 'openai';
+    if (soupHit) target.extra.stopped_gibberish = true;
     rerenderMessage(idx);
     if (error) $('#messages').append(el('div', { class: 'msg-error' }, error.message));
+    if (soupHit && !autoRetry) $('#messages').append(soupNote(`Stopped early: the model's ${soupHit.field === 'reasoning' ? 'thinking' : 'reply'} turned into gibberish. The part before that was kept.`));
     showCtxNote();
     scrollToEnd();
     await saveChatNow();
+    if (autoRetry) { toast('The model went off the rails. Trying once more…'); retrySoup(); }
 }
 
 function fmtTokens(n) {
@@ -1572,6 +1601,19 @@ function advancedTab(box) {
         range('Min P (OpenRouter)', 'min_p_openai', 0, 1, 0.01, v => v.toFixed(2)),
         range('Repetition penalty (OpenRouter)', 'repetition_penalty_openai', 1, 2, 0.01, v => v.toFixed(2)),
         toggle('Merge consecutive system messages', 'squash_system_messages'));
+    {
+        const u = ui();
+        const tg = (label, key) => {
+            const cb = el('input', { type: 'checkbox' });
+            cb.checked = !!u[key];
+            cb.addEventListener('change', () => { u[key] = cb.checked; persistSettings(); });
+            return el('label', { class: 'toggle' }, el('span', {}, label), cb);
+        };
+        box.append(el('h3', {}, 'Gibberish guard'),
+            tg('Stop replies that turn into gibberish', 'soupGuard'),
+            tg('Then try once more automatically', 'soupRetry'),
+            el('p', { class: 'hint' }, 'Some models sometimes break down mid-reply into random words from many languages. This stops the reply as soon as that is clear (usually within a few hundred tokens), keeps the good part, and offers to try again, so a broken run doesn’t use your whole response length.'));
+    }
 
     const effort = el('select', {}, ...['auto', 'minimum', 'low', 'medium', 'high', 'maximum'].map(v =>
         el('option', { value: v, selected: (o.reasoning_effort || 'auto') === v || undefined }, v[0].toUpperCase() + v.slice(1))));
