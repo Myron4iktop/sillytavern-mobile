@@ -2,6 +2,24 @@ import { DOMPurify, showdown } from '/lib.js';
 import * as api from './api.js';
 import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
 import { buildTree, layoutTree, pathMessages } from './tree.js';
+import { wireControls, writeStateToSource, mountApps, writeAppState, compactHtml, hasApps } from './interactive.js';
+
+export const GUIDE_HTML = `<interactive_html>
+You may put interactive HTML into replies when it fits the scene: menus, shops, phone or terminal screens, character sheets, choices, control panels.
+- Write plain HTML with inline style="" attributes straight into the reply. No Markdown code fences, no <script>, no global <style>.
+- Make it usable: <button> for choices and actions; <input type="range" min="" max="" step="" value=""> for amounts and intensity; <input type="checkbox">, <select> with <option>, <input type="text"> where they fit. Give every control a short clear label (a <label> or aria-label).
+- Mobile first: width 100%, nothing wider than 360px, readable contrast, touch-friendly sizes.
+- When {{user}} uses a card, their next message starts with a line like [Chose: Deliver to Jacuzzi; Volume: 7 (0–10)]. Treat it as their action and continue the story from it. Used controls show in the earlier HTML as data-chosen="true", checked, selected or an updated value; don't repeat a finished card unless asked.
+- Use cards when they add something. Most replies stay prose.
+</interactive_html>`;
+
+export const GUIDE_APPS = `<interactive_apps>
+When a scene needs real logic (mini-games, inventories, puzzles, shops with totals, dice tables), you may write a small self-contained app in a fenced code block that starts with \`\`\`html. It runs in a sandbox: inline <script> and <style> work; there is no network and no files from URLs (use emoji, CSS, inline SVG or data: URIs).
+Inside the app:
+- st.choose("text") sends {{user}}'s action back; after they confirm it opens their next message as [Chose: text].
+- st.save(object) stores the app's state after {{user}} confirms. On later loads it is in st.state (null the first time); always start from st.state when it exists.
+Keep apps under about 150 lines, dark-theme friendly, width 100%, buttons at least 44px tall. Use plain interactive HTML (no code fence) for simple choices; use an app only when logic is needed.
+</interactive_apps>`;
 
 const $ = (s, root = document) => root.querySelector(s);
 const el = (tag, props = {}, ...kids) => {
@@ -61,6 +79,19 @@ const S = {
 };
 
 const oai = () => (S.settings.oai_settings ??= {});
+/** Mobile-only options, kept where SillyTavern keeps extension settings so the classic UI preserves them. */
+const ui = () => {
+    S.settings.extension_settings ??= {};
+    const u = (S.settings.extension_settings.stmobile ??= {});
+    u.interactive ??= true;
+    u.scripts ??= false;
+    u.guideOn ??= false;
+    u.guideText ??= GUIDE_HTML;
+    u.appGuideText ??= GUIDE_APPS;
+    u.compactOld ??= false;
+    u.compactKeep ??= 3;
+    return u;
+};
 const pu = () => (S.settings.power_user ??= {});
 
 function toast(msg, ms = 2600) {
@@ -334,7 +365,7 @@ function renderText(text) {
     let html = md.makeHtml(src);
     // Colour "dialogue" like SillyTavern does (outside of tags).
     html = html.replace(/(^|>)([^<]*)/g, (m, a, txt) => a + txt.replace(/(&quot;|"|“)([^"“”<]*?)(&quot;|"|”)/g, '<q>$1$2$3</q>'));
-    return DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'script', 'iframe', 'form'], ADD_TAGS: ['q'] });
+    return DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'script', 'iframe', 'form'], FORBID_ATTR: ['formaction', 'autofocus'], ADD_TAGS: ['q'] });
 }
 
 function renderChatHeader() {
@@ -348,8 +379,13 @@ function lastCharIndex() {
     return -1;
 }
 
+function disposeApps(root) {
+    root?.querySelectorAll?.('iframe.st-app').forEach(f => f.dispatchEvent(new Event('stm-dispose')));
+}
+
 function renderMessages() {
     const box = $('#messages');
+    disposeApps(box);
     box.textContent = '';
     S.messages.forEach((m, i) => box.append(messageNode(m, i)));
     showCtxNote();
@@ -358,6 +394,7 @@ function renderMessages() {
 
 function rerenderMessage(i) {
     const node = document.querySelector(`.msg[data-i="${i}"]`);
+    disposeApps(node);
     if (node) node.replaceWith(messageNode(S.messages[i], i));
 }
 
@@ -383,9 +420,10 @@ function messageNode(m, i) {
     }
     if (m.mes || !imgs.length) wrap.append(body);
     node.append(wrap);
+    if (!m.is_user) makeInteractive(body, wrap, i);
 
     body.addEventListener('click', (ev) => {
-        if (ev.target.closest('a')) return;
+        if (ev.target.closest('a, button, input, select, textarea, label, iframe, .ui-bar')) return;
         if (S.busy) return;
         messageActions(i);
     });
@@ -409,6 +447,7 @@ function attachSwipeGesture(body) {
     let x0 = null; let y0 = null; let dx = 0; let locked = null;
     body.addEventListener('touchstart', (e) => {
         if (S.busy || e.touches.length !== 1) return;
+        if (e.target.closest?.('button, input, select, textarea, label, iframe, .ui-bar')) return;
         x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; dx = 0; locked = null;
     }, { passive: true });
     body.addEventListener('touchmove', (e) => {
@@ -536,11 +575,13 @@ async function generate(mode = 'normal') {
     const books = await loadWorldBooks().catch(() => []);
     const wi = activateWorldInfo(books, promptHistory, { charName: S.char.name, userName: persona.name, char: S.char },
         S.settings.world_info_settings || {});
+    if (ui().compactOld) promptHistory = compactHistory(promptHistory);
     let { messages, stats } = buildPrompt({
         oai: oai(), powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
         persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
     });
     messages = await inlineImages(messages);
+    messages = addInteractiveGuide(messages, { charName: S.char.name, userName: persona.name, char: S.char });
     if (mode === 'continue') {
         messages.push({ role: 'system', content: substitute(oai().continue_nudge_prompt || '[Continue your last message without repeating its original content.]', { charName: S.char.name, userName: persona.name, char: S.char }) });
     }
@@ -1569,6 +1610,37 @@ function advancedTab(box) {
             el('label', { class: 'field' }, el('span', {}, 'Extra request headers'), hdr));
     }
 
+    {
+        const u = ui();
+        const tg = (label, key, after) => {
+            const cb = el('input', { type: 'checkbox' });
+            cb.checked = !!u[key];
+            cb.addEventListener('change', () => { u[key] = cb.checked; persistSettings(); after?.(); });
+            return el('label', { class: 'toggle' }, el('span', {}, label), cb);
+        };
+        const guideCard = (label, key, def, help) => {
+            const ta = el('textarea', { rows: 8 });
+            ta.value = u[key];
+            ta.addEventListener('change', () => { u[key] = ta.value; persistSettings(); });
+            return el('div', { class: 'prompt-card' }, el('div', { class: 'pc-head' }, el('b', {}, label),
+                el('button', { class: 'btn small', onclick: () => { ta.value = def; u[key] = def; persistSettings(); toast('Restored the default text'); } }, 'Reset')),
+                el('div', { class: 'hint' }, help), ta);
+        };
+        const keep = el('input', { type: 'number', min: 0, value: u.compactKeep, inputmode: 'numeric', style: 'width:80px' });
+        keep.addEventListener('change', () => { u.compactKeep = Math.max(0, Number(keep.value) || 0); persistSettings(); });
+        box.append(el('h3', {}, 'Interactive messages'),
+            el('p', { class: 'hint' }, 'Buttons, sliders and other controls in replies can be used. Your changes wait for the green check; confirming saves them into the message and adds a [Chose: …] line to your next message.'),
+            tg('Make controls in replies usable', 'interactive', () => renderMessages()),
+            tg('Run apps in replies (sandboxed scripts)', 'scripts', () => renderMessages()),
+            el('p', { class: 'hint' }, 'Apps are ```html code blocks with scripts. They run sealed off: no internet, no access to your chats, keys or files.'),
+            tg('Tell the model it can use interactive elements', 'guideOn'),
+            guideCard('Interactive HTML guide', 'guideText', GUIDE_HTML, 'Added before the chat when the switch above is on. Copy it into your preset if you prefer.'),
+            guideCard('Apps guide', 'appGuideText', GUIDE_APPS, 'Added too when apps are on.'),
+            tg('Send older cards as short text', 'compactOld'),
+            el('label', { class: 'toggle' }, el('span', {}, 'Keep full HTML for the last … messages'), keep),
+            el('p', { class: 'hint' }, 'Short text keeps labels, values and choices but drops styling, which saves tokens in long chats.'));
+    }
+
     box.append(el('h3', {}, 'Full SillyTavern'),
         el('p', { class: 'hint' }, 'Group chats, lorebooks, extensions, character editing, themes and every other setting live in the original interface. Your data is shared between both.'),
         el('button', { class: 'btn block', onclick: () => openFullUi() }, 'Open full SillyTavern'));
@@ -1581,6 +1653,85 @@ function advancedTab(box) {
                 el('button', { class: 'btn', onclick: () => window.AndroidBridge.restartServer() }, 'Restart server')),
             log);
     }
+}
+
+// ------------------------------------------------------------------------
+// Interactive messages
+// ------------------------------------------------------------------------
+function makeInteractive(body, wrap, i) {
+    const u = ui();
+    if (!u.interactive) return;
+    const m = S.messages[i];
+    const pending = { changes: [], chosen: [], states: new Map() };
+    let bar = null;
+    const update = () => {
+        const items = [...pending.changes, ...pending.chosen, ...(pending.states.size ? ['Progress saved'] : [])];
+        if (!items.length) { bar?.remove(); bar = null; return; }
+        if (!bar) {
+            bar = el('div', { class: 'ui-bar', role: 'group', 'aria-label': 'Pending changes' },
+                el('span', { class: 'ui-list' }),
+                el('button', { class: 'ui-no', 'aria-label': 'Discard changes', onclick: () => rerenderMessage(i) }, icon(ICONS.x)),
+                el('button', { class: 'ui-ok', 'aria-label': 'Confirm changes', onclick: confirm }, icon(ICONS.check)));
+            wrap.append(bar);
+        }
+        bar.querySelector('.ui-list').textContent = items.join(' · ');
+    };
+    const wired = wireControls(body, { onChange: (c) => { pending.changes = c; update(); }, isBusy: () => S.busy });
+    if (u.scripts && hasApps(m.mes)) {
+        mountApps(body, m.mes, {
+            onChoose: (text) => { pending.chosen = [...pending.chosen, text].slice(-8); update(); },
+            onSave: (state, k) => { pending.states.set(k, state); update(); },
+            onError: (t) => console.warn('App error:', t),
+        });
+    }
+    async function confirm() {
+        let src = m.mes;
+        if (wired && pending.changes.length) {
+            const next = writeStateToSource(src, wired.controls);
+            if (next !== null) src = next;
+        }
+        for (const [k, state] of pending.states) src = writeAppState(src, k, state);
+        m.mes = src;
+        if (Array.isArray(m.swipes)) m.swipes[m.swipe_id ?? 0] = src;
+        const note = [...pending.changes, ...pending.chosen];
+        rerenderMessage(i);
+        saveChatSoon();
+        if (note.length) {
+            const input = $('#input');
+            const line = `[Chose: ${note.join('; ')}]`;
+            input.value = input.value.trim() ? `${line}\n${input.value}` : `${line}\n`;
+            autoGrow();
+            toast('Added to your message. Add your words and send.');
+        } else {
+            toast('Saved');
+        }
+    }
+}
+
+/** Older messages: HTML cards become short text, apps become a one-line summary. */
+function compactHistory(history) {
+    const keep = Math.max(0, Number(ui().compactKeep) || 0);
+    return history.map((m, idx) => {
+        if (m.is_user || idx >= history.length - keep || !/[<`]/.test(m.mes || '')) return m;
+        let mes = String(m.mes).replace(/```html[^\n]*\n([\s\S]*?)```/gi, (_, code) => {
+            const st = code.match(/<script type="application\/json" id="st-state">([\s\S]*?)<\/script>/i);
+            return `[interactive app${st ? `, saved state: ${st[1].slice(0, 400)}` : ''}]`;
+        });
+        mes = compactHtml(mes);
+        return { ...m, mes };
+    });
+}
+
+function addInteractiveGuide(messages, ctx) {
+    const u = ui();
+    if (!u.guideOn) return messages;
+    const text = [u.guideText, u.scripts ? u.appGuideText : ''].filter(t => t && t.trim()).map(t => substitute(t, ctx)).join('\n\n');
+    if (!text) return messages;
+    const marker = oai().new_chat_prompt || '[Start a new Chat]';
+    const at = messages.findIndex(x => x.role === 'system' && x.content === marker);
+    const out = messages.slice();
+    out.splice(at >= 0 ? at : Math.min(1, out.length), 0, { role: 'system', content: text });
+    return out;
 }
 
 // ------------------------------------------------------------------------
