@@ -20,7 +20,7 @@ export const EXAMPLES = {
     parchment: {
         name: 'Parchment',
         note: 'Warm paper and ink. Fits fantasy, taverns, letters, quests.',
-        html: `<div style="accent-color:#7a1f1f;max-width:360px;padding:16px 18px;border-radius:6px;background:#f1e4c3;color:#3b2a14;border:2px solid #b8955a;box-shadow:inset 0 0 24px rgba(120,80,20,.25);font-family:Georgia,serif">
+        html: `<div style="color-scheme:light;accent-color:#7a1f1f;max-width:360px;padding:16px 18px;border-radius:6px;background:#f1e4c3;color:#3b2a14;border:2px solid #b8955a;box-shadow:inset 0 0 24px rgba(120,80,20,.25);font-family:Georgia,serif">
 <div style="text-align:center;font-size:19px;font-weight:bold;letter-spacing:.5px">The Gilded Flagon</div>
 <div style="text-align:center;font-style:italic;font-size:13px;margin-bottom:12px">What will it be, traveller?</div>
 <label style="display:block;font-size:14px">Coin to spend</label>
@@ -53,7 +53,7 @@ export const EXAMPLES = {
     phone: {
         name: 'Phone app',
         note: 'Clean light app screen. Fits texting, dating apps, banking, settings.',
-        html: `<div style="accent-color:#2f6bff;max-width:340px;border-radius:24px;background:#ffffff;color:#1d1d22;font-family:system-ui,sans-serif;overflow:hidden;border:1px solid #e3e3ea">
+        html: `<div style="color-scheme:light;accent-color:#2f6bff;max-width:340px;border-radius:24px;background:#ffffff;color:#1d1d22;font-family:system-ui,sans-serif;overflow:hidden;border:1px solid #e3e3ea">
 <div style="padding:14px 16px;background:#f5f5f8;font-weight:600;border-bottom:1px solid #e3e3ea">📅 Book a table · Lumière</div>
 <div style="padding:14px 16px">
 <label style="display:block;font-size:13px;color:#6b6b78">Guests</label>
@@ -83,5 +83,28 @@ export const EXAMPLES = {
 <button style="padding:10px;border-radius:10px;border:1px solid #3fae6a;background:#142a1e;color:#b5f0c9;font-weight:600">🧪 Potion</button>
 <button style="padding:10px;border-radius:10px;border:1px solid #6f6982;background:#1d1a2a;color:#cfc8e0;font-weight:600">🏃 Flee</button>
 </div></div>`,
+    },
+    aero: {
+        name: 'Frutiger Aero',
+        note: 'Glossy sky, water and bubbles, like mid-2000s tech. Fits resorts, gadgets, cheerful modern scenes.',
+        html: `<div style="color-scheme:light;accent-color:#0a6fc2;position:relative;overflow:hidden;max-width:360px;padding:16px;border-radius:22px;background:linear-gradient(180deg,#e9f9ff 0%,#a9e3ff 38%,#55bdf2 100%);border:1px solid #ffffff;box-shadow:0 6px 18px rgba(0,90,160,.35),inset 0 1px 0 #fff;color:#06324f;font-family:'Segoe UI',Tahoma,system-ui,sans-serif">
+<span style="position:absolute;right:18px;top:14px;width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#fff 0 18%,rgba(255,255,255,.35) 32%,rgba(120,210,255,.15) 70%);border:1px solid rgba(255,255,255,.8)"></span>
+<span style="position:absolute;right:62px;top:46px;width:20px;height:20px;border-radius:50%;background:radial-gradient(circle at 30% 30%,#fff 0 20%,rgba(255,255,255,.3) 40%,rgba(120,210,255,.1) 75%);border:1px solid rgba(255,255,255,.7)"></span>
+<span style="position:absolute;left:-30px;bottom:-40px;width:220px;height:90px;border-radius:50%;background:radial-gradient(ellipse at 50% 30%,#b9f56a,#4fbf2c 60%,#2f8f1c);opacity:.55"></span>
+<div style="position:relative">
+<div style="font-size:12px;color:#0b5c8f">🌤️ Azure Lagoon Resort</div>
+<div style="font-size:21px;font-weight:600;margin:2px 0 12px;text-shadow:0 1px 0 #fff">Plan your day</div>
+<div style="background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.9);border-radius:16px;padding:12px;box-shadow:inset 0 1px 0 #fff">
+<label style="display:block;font-size:14px">Time in the water (hours)</label>
+<input type="range" min="0" max="6" value="2" aria-label="Time in the water" style="width:100%">
+<label style="display:block;font-size:14px;margin-top:8px">Lunch</label>
+<select aria-label="Lunch" style="width:100%;padding:8px;border-radius:12px;border:1px solid #7cc8f0;background:linear-gradient(#ffffff,#e3f5ff);color:#06324f"><option>Beach grill</option><option>Smoothie bar</option><option>Room service</option></select>
+<label style="display:flex;align-items:center;gap:8px;margin:10px 0 0;font-size:14px"><input type="checkbox" checked aria-label="Pack sunscreen"> Pack sunscreen</label>
+</div>
+<div style="display:flex;gap:8px;margin-top:12px">
+<button style="flex:1;padding:10px;border-radius:999px;border:1px solid #0f7fc4;background:linear-gradient(180deg,#9be6ff 0%,#38b4f0 48%,#1691dc 52%,#3cb8f2 100%);color:#fff;font-weight:600;text-shadow:0 1px 1px rgba(0,60,120,.6);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 2px 5px rgba(0,80,150,.35)">🏊 Swim</button>
+<button style="flex:1;padding:10px;border-radius:999px;border:1px solid #3c9a1c;background:linear-gradient(180deg,#d6ff9a 0%,#86d943 48%,#5cbd22 52%,#82d640 100%);color:#fff;font-weight:600;text-shadow:0 1px 1px rgba(30,80,0,.6);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 2px 5px rgba(40,110,0,.35)">🛶 Kayak</button>
+<button style="flex:1;padding:10px;border-radius:999px;border:1px solid #9fb6c6;background:linear-gradient(180deg,#ffffff 0%,#eaf3f8 48%,#d5e4ee 52%,#eef6fb 100%);color:#06324f;font-weight:600;box-shadow:inset 0 1px 0 #fff,0 2px 5px rgba(0,60,110,.25)">💆 Spa</button>
+</div></div></div>`,
     },
 };
