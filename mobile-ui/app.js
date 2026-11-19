@@ -1392,6 +1392,27 @@ function setModelRule(model, rule) {
     persistSettings();
 }
 
+const PRECISION_RANK = { fp32: 6, bf16: 5, fp16: 5, fp8: 4, mxfp8: 4, fp6: 3, int8: 3, unknown: 2, fp4: 1, mxfp4: 1, nvfp4: 1, int4: 0 };
+
+function sortProviders(list, mode, precise) {
+    const price = (e) => [Number.isFinite(e.priceOut) ? e.priceOut : Infinity, Number.isFinite(e.priceIn) ? e.priceIn : Infinity];
+    const byPrice = (a, b) => { const [ao, ai] = price(a); const [bo, bi] = price(b); return ao - bo || ai - bi; };
+    const cmp = {
+        cheap: byPrice,
+        pricey: (a, b) => byPrice(b, a),
+        precision: (a, b) => (PRECISION_RANK[b.quantization] ?? 2) - (PRECISION_RANK[a.quantization] ?? 2) || byPrice(a, b),
+        context: (a, b) => (b.context || 0) - (a.context || 0) || byPrice(a, b),
+    }[mode];
+    const out = list.map((e, i) => ({ e, i }));
+    out.sort((x, y) => {
+        // Providers the compression filter skips always go last.
+        const sx = precise && COMPRESSED.has(x.e.quantization) ? 1 : 0;
+        const sy = precise && COMPRESSED.has(y.e.quantization) ? 1 : 0;
+        return sx - sy || (cmp ? cmp(x.e, y.e) : 0) || x.i - y.i;
+    });
+    return out.map(x => x.e);
+}
+
 async function providerPicker(model) {
     const box = el('div', {}, el('h2', {}, 'Providers'), el('p', { class: 'hint' }, model));
     const list = el('div', {}, el('p', { class: 'hint' }, 'Loading providers from OpenRouter…'));
@@ -1419,11 +1440,16 @@ async function providerPicker(model) {
         list.append(el('label', { class: 'toggle' }, el('span', {}, 'Skip compressed versions (below FP8)'), pc),
             el('p', { class: 'hint', style: 'margin-top:-4px' }, 'Heavily compressed versions (FP4, INT4…) are cheaper to run but more likely to break down in long replies.'));
         list.append(el('h3', {}, 'Use only these providers'),
-            el('p', { class: 'hint' }, 'Tick none to let OpenRouter choose. Ticked providers are the only ones used; if they are all down, the request fails instead of going elsewhere.'));
+            el('p', { class: 'hint' }, 'Tick none to let OpenRouter choose. Ticked providers are the only ones used; if they are all down, the request fails instead of going elsewhere. Prices are per million tokens.'));
         if (loadError) {
             list.append(el('p', { class: 'status-line err' }, `${loadError} You can still type a provider slug below.`));
         }
-        const known = eps.length ? eps : [...chosen].map(t => ({ tag: t, name: names.get(t) || t, quantization: '' }));
+        const SORTS = [['default', 'Default'], ['cheap', 'Price ↑'], ['pricey', 'Price ↓'], ['precision', 'Precision'], ['context', 'Context']];
+        const u = ui();
+        const mode = u.provSort || 'default';
+        list.append(el('div', { class: 'tabs prov-sort', role: 'group', 'aria-label': 'Sort providers' }, ...SORTS.map(([id, label]) =>
+            el('button', { class: id === mode ? 'on' : '', onclick: () => { u.provSort = id; persistSettings(); draw(); } }, label))));
+        const known = sortProviders(eps.length ? eps : [...chosen].map(t => ({ tag: t, name: names.get(t) || t, quantization: '' })), mode, precise);
         for (const e of known) {
             const cb = el('input', { type: 'checkbox' });
             cb.checked = chosen.has(e.tag);
@@ -1431,7 +1457,7 @@ async function providerPicker(model) {
             cb.addEventListener('change', () => { if (cb.checked) chosen.add(e.tag); else chosen.delete(e.tag); save(); });
             const meta = [e.quantization && e.quantization !== 'unknown' ? e.quantization.toUpperCase() : (e.quantization ? 'precision not stated' : ''),
                 e.context ? `${fmtTokens(e.context)} context` : '',
-                (e.priceIn !== undefined && e.priceIn !== null) ? `${fmtPrice(e.priceIn)} in / ${fmtPrice(e.priceOut)} out per M` : ''].filter(Boolean).join(' · ');
+                (e.priceIn !== undefined && e.priceIn !== null) ? `${fmtPrice(e.priceIn)} in / ${fmtPrice(e.priceOut)} out` : ''].filter(Boolean).join(' · ');
             list.append(el('label', { class: 'list-item prov' + (dim ? ' dim' : '') },
                 el('div', { class: 'li-main' }, el('b', {}, e.name), el('span', {}, `${meta}${dim ? ' · skipped by the filter above' : ''}`), el('span', { class: 'slug' }, e.tag)),
                 cb));

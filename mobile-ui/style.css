@@ -228,6 +228,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--lantern); }
 .ui-ok svg { stroke-width: 2.6; }
 iframe.st-app { display: block; width: 100%; height: 160px; border: 0; border-radius: 12px; background: transparent; margin: 6px 0; }
 .list-item.prov { cursor: pointer; }
+.tabs.prov-sort { margin-top: 6px; }
 .list-item.prov .slug { font: 11.5px ui-monospace, monospace; color: var(--faint); }
 .list-item.prov.dim { opacity: .5; }
 .list-item.prov input { width: 22px; height: 22px; accent-color: var(--lantern); flex-shrink: 0; }
