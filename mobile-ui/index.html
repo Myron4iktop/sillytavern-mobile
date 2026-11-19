@@ -20,6 +20,17 @@
         <div class="search-row">
             <input type="search" id="char-search" placeholder="Search characters" autocomplete="off">
         </div>
+        <div class="list-tools">
+            <span id="char-count"></span>
+            <div class="seg mini" role="group" aria-label="Sort">
+                <button id="sort-recent" class="on">Recent</button>
+                <button id="sort-name">A–Z</button>
+            </div>
+            <button class="icon-btn" id="btn-view" aria-label="Switch to list view">
+                <svg class="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+                <svg class="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>
+            </button>
+        </div>
         <div id="conn-banner" class="banner" hidden>
             <span>Connect a model to start chatting.</span>
             <button class="btn small" id="btn-banner-connect">Set up connection</button>

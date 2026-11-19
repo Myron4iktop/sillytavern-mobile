@@ -122,6 +122,13 @@ class ServerService : Service() {
             }
 
             val dataDir = File(files, "data").apply { mkdirs() }
+            // Larger thumbnails so character pictures stay sharp on phone screens.
+            // Thumbnails made at the old size are cleared once and regenerated on demand.
+            val thumbMarker = File(files, "thumbs-v2.stamp")
+            if (!thumbMarker.exists()) {
+                dataDir.listFiles()?.forEach { user -> File(user, "thumbnails").deleteRecursively() }
+                thumbMarker.writeText("1")
+            }
             val tmpDir = File(cacheDir, "tmp").apply { mkdirs() }
             val node = File(applicationInfo.nativeLibraryDir, "libnode.so")
             if (!node.exists()) throw IllegalStateException("Node binary missing at $node")
@@ -159,6 +166,9 @@ class ServerService : Service() {
             env["SILLYTAVERN_PERUSERBASICAUTH"] = "false"
             // Listen mode would otherwise start an access log of "new" IPs; only 127.0.0.1 ever connects.
             env["SILLYTAVERN_LOGGING_ENABLEACCESSLOG"] = "false"
+            env["SILLYTAVERN_THUMBNAILS_DIMENSIONS_AVATAR"] = "[384,576]"
+            env["SILLYTAVERN_THUMBNAILS_DIMENSIONS_PERSONA"] = "[256,384]"
+            env["SILLYTAVERN_THUMBNAILS_QUALITY"] = "90"
 
             val p = pb.start()
             process = p

@@ -12,7 +12,7 @@ New builds install over old ones and keep your characters, chats and settings.
 The first launch unpacks about 300 MB and takes a minute or two. Later launches take a few seconds.
 
 ## What's in the mobile view
-- Character grid with search and card import (PNG, JSON, YAML, CHARX, BYAF)
+- Characters: grid or list view, sort by recent or A–Z, search, sharp thumbnails, card import (PNG, JSON, YAML, CHARX, BYAF)
 - Picture attachments for models that can see images (shrunk before sending; tap to view full screen)
 - Interactive messages: buttons, sliders, text and password fields, checkboxes, dropdowns and text fields in replies work; changes wait for a ✅ and are saved into the message, with a [Chose: …] line added to your next message. Optional sandboxed apps (```html blocks with scripts; no network or app access) and editable prompt guides
 - Gibberish guard: stops a reply as soon as it turns into multilingual "token soup", keeps the good part and offers to try again
@@ -22,7 +22,7 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 - Character editor: name, picture, description, greetings (including alternatives), personality, scenario, example dialogue, system prompt override, post-history instructions, character note, tags; export as .png card or .json
 - Personas: create, pick, edit
 - Presets: pick, adjust the common samplers, save
-- Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model)
+- Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model); per-model OpenRouter provider choice and a filter for compressed versions
 - Advanced: more samplers, the preset's prompt list, utility prompts (impersonation, continue, empty message, formats), custom API body/headers, server log
 
 Character lorebooks and global world info are applied with basic keyword matching in the mobile view.

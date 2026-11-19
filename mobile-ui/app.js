@@ -224,17 +224,36 @@ function renderChars() {
     const q = $('#char-search').value.trim().toLowerCase();
     const grid = $('#char-grid');
     grid.textContent = '';
+    const u = ui();
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
     const list = S.chars
         .filter(c => !q || c.name.toLowerCase().includes(q) || (c.tags || []).join(' ').toLowerCase().includes(q))
-        .sort((a, b) => (Number(b.date_last_chat) || 0) - (Number(a.date_last_chat) || 0) || a.name.localeCompare(b.name));
+        .sort(u.charSort === 'name' ? byName : (a, b) => (Number(b.date_last_chat) || 0) - (Number(a.date_last_chat) || 0) || byName(a, b));
+    grid.classList.toggle('list', u.charView === 'list');
+    $('#btn-view').setAttribute('aria-label', u.charView === 'list' ? 'Switch to grid view' : 'Switch to list view');
+    $('#btn-view .i-list').style.display = u.charView === 'list' ? 'none' : 'block';
+    $('#btn-view .i-grid').style.display = u.charView === 'list' ? 'block' : 'none';
+    $('#sort-recent').classList.toggle('on', u.charSort !== 'name');
+    $('#sort-name').classList.toggle('on', u.charSort === 'name');
+    $('#char-count').textContent = q ? `${list.length} of ${S.chars.length}` : `${S.chars.length} character${S.chars.length === 1 ? '' : 's'}`;
     $('#char-empty').hidden = S.chars.length > 0;
     $('#conn-banner').hidden = isConnected();
     for (const c of list) {
         const blurb = (c.creator_notes || c.data?.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 90);
         grid.append(el('button', { class: 'char-card', onclick: () => { location.hash = '#/chat/' + encodeURIComponent(c.avatar); } },
             el('img', { src: api.avatarThumb(c.avatar), alt: '', loading: 'lazy' }),
-            el('div', { class: 'cap' }, el('b', {}, c.name), el('span', {}, blurb))));
+            el('div', { class: 'cap' }, el('b', {}, c.name), el('span', {}, blurb), el('span', { class: 'when' }, lastChatLabel(c)))));
     }
+}
+
+function lastChatLabel(c) {
+    const t = Number(c.date_last_chat) || 0;
+    if (!t) return 'No chats yet';
+    const days = Math.floor((Date.now() - t) / 86400000);
+    if (days <= 0) return 'Chatted today';
+    if (days === 1) return 'Chatted yesterday';
+    if (days < 30) return `Chatted ${days} days ago`;
+    return `Last chat ${new Date(t).toLocaleDateString()}`;
 }
 
 async function refreshChars() {
@@ -549,10 +568,16 @@ function generationBody(messages) {
         if (Number(o.min_p_openai) > 0) body.min_p = Number(o.min_p_openai);
         if (Number(o.top_a_openai) > 0) body.top_a = Number(o.top_a_openai);
         if (Number(o.repetition_penalty_openai) && Number(o.repetition_penalty_openai) !== 1) body.repetition_penalty = Number(o.repetition_penalty_openai);
-        if (Array.isArray(o.openrouter_providers) && o.openrouter_providers.length) {
+        const rule = modelRule(c.model);
+        if (rule.only.length) {
+            // "Only these": SillyTavern sends this as the provider order with fallbacks off.
+            body.provider = rule.only;
+            body.allow_fallbacks = false;
+        } else if (Array.isArray(o.openrouter_providers) && o.openrouter_providers.length) {
             body.provider = o.openrouter_providers;
             body.allow_fallbacks = o.openrouter_allow_fallbacks ?? true;
         }
+        if (rule.precise) body.quantizations = PRECISE_QUANTS;
         body.middleout = o.openrouter_middleout || 'auto';
     } else {
         body.custom_url = c.customUrl;
@@ -1328,6 +1353,15 @@ function connectionTab(box) {
     });
     box.append(el('label', { class: 'field' }, manual));
 
+    if (c.source === 'openrouter' && c.model && c.model !== 'OR_Website') {
+        const rule = modelRule(c.model);
+        const summary = rule.only.length ? `Only ${rule.names.join(', ')}` : 'Any provider';
+        box.append(el('h3', {}, 'Providers for this model'),
+            el('button', { class: 'model-pick', onclick: () => providerPicker(c.model) },
+                el('span', {}, summary + (rule.precise ? ' · no compressed versions' : '')), icon(ICONS.right)),
+            el('p', { class: 'hint', style: 'margin-top:-6px' }, 'Saved for this model only; other models and your OpenRouter account settings are unchanged.'));
+    }
+
     const test = el('p', { class: 'status-line' });
     box.append(el('button', {
         class: 'btn block', onclick: async () => {
@@ -1340,6 +1374,82 @@ function connectionTab(box) {
             }
         },
     }, 'Test connection'), test);
+}
+
+const PRECISE_QUANTS = ['fp8', 'mxfp8', 'fp16', 'bf16', 'fp32'];
+const COMPRESSED = new Set(['int4', 'int8', 'fp4', 'mxfp4', 'nvfp4', 'fp6']);
+
+function modelRule(model) {
+    const r = ui().modelProviders?.[model] || {};
+    return { only: r.only || [], names: r.names || r.only || [], precise: !!r.precise };
+}
+
+function setModelRule(model, rule) {
+    const u = ui();
+    u.modelProviders ??= {};
+    if (!rule.only.length && !rule.precise) delete u.modelProviders[model];
+    else u.modelProviders[model] = { only: rule.only, names: rule.names, precise: rule.precise };
+    persistSettings();
+}
+
+async function providerPicker(model) {
+    const box = el('div', {}, el('h2', {}, 'Providers'), el('p', { class: 'hint' }, model));
+    const list = el('div', {}, el('p', { class: 'hint' }, 'Loading providers from OpenRouter…'));
+    openSheet(el('div', {}, box, list), { tall: true });
+    let eps = [];
+    let loadError = null;
+    try { eps = await api.openRouterEndpoints(model); } catch (e) { loadError = e.message; }
+    const rule = modelRule(model);
+    const chosen = new Set(rule.only);
+    const names = new Map(eps.map(e => [e.tag, e.name]));
+    rule.only.forEach((t, k) => { if (!names.has(t)) names.set(t, rule.names[k] || t); });
+    let precise = rule.precise;
+    const save = () => {
+        const only = [...chosen];
+        setModelRule(model, { only, names: only.map(t => names.get(t) || t), precise });
+        status.textContent = only.length ? `Only ${only.map(t => names.get(t) || t).join(', ')}${precise ? ', full precision' : ''}.` : (precise ? 'Any provider at full precision.' : 'Any provider (OpenRouter decides).');
+    };
+    const status = el('p', { class: 'status-line ok' });
+    const fmtPrice = (n) => n === null || Number.isNaN(n) ? '' : (n === 0 ? 'free' : `$${n < 1 ? n.toFixed(2) : n.toFixed(n < 10 ? 2 : 1)}`);
+    const draw = () => {
+        list.textContent = '';
+        const pc = el('input', { type: 'checkbox' });
+        pc.checked = precise;
+        pc.addEventListener('change', () => { precise = pc.checked; save(); draw(); });
+        list.append(el('label', { class: 'toggle' }, el('span', {}, 'Skip compressed versions (below FP8)'), pc),
+            el('p', { class: 'hint', style: 'margin-top:-4px' }, 'Heavily compressed versions (FP4, INT4…) are cheaper to run but more likely to break down in long replies.'));
+        list.append(el('h3', {}, 'Use only these providers'),
+            el('p', { class: 'hint' }, 'Tick none to let OpenRouter choose. Ticked providers are the only ones used; if they are all down, the request fails instead of going elsewhere.'));
+        if (loadError) {
+            list.append(el('p', { class: 'status-line err' }, `${loadError} You can still type a provider slug below.`));
+        }
+        const known = eps.length ? eps : [...chosen].map(t => ({ tag: t, name: names.get(t) || t, quantization: '' }));
+        for (const e of known) {
+            const cb = el('input', { type: 'checkbox' });
+            cb.checked = chosen.has(e.tag);
+            const dim = precise && COMPRESSED.has(e.quantization);
+            cb.addEventListener('change', () => { if (cb.checked) chosen.add(e.tag); else chosen.delete(e.tag); save(); });
+            const meta = [e.quantization && e.quantization !== 'unknown' ? e.quantization.toUpperCase() : (e.quantization ? 'precision not stated' : ''),
+                e.context ? `${fmtTokens(e.context)} context` : '',
+                (e.priceIn !== undefined && e.priceIn !== null) ? `${fmtPrice(e.priceIn)} in / ${fmtPrice(e.priceOut)} out per M` : ''].filter(Boolean).join(' · ');
+            list.append(el('label', { class: 'list-item prov' + (dim ? ' dim' : '') },
+                el('div', { class: 'li-main' }, el('b', {}, e.name), el('span', {}, `${meta}${dim ? ' · skipped by the filter above' : ''}`), el('span', { class: 'slug' }, e.tag)),
+                cb));
+        }
+        const manual = el('input', { placeholder: 'Add a slug, e.g. z-ai', autocapitalize: 'off', spellcheck: 'false' });
+        manual.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Enter') return;
+            const t = manual.value.trim().toLowerCase();
+            if (!t) return;
+            chosen.add(t); if (!names.has(t)) names.set(t, t); save(); draw();
+        });
+        list.append(el('label', { class: 'field', style: 'margin-top:12px' }, el('span', {}, 'Or type a provider slug'), manual), status,
+            el('div', { class: 'btn-row' },
+                el('button', { class: 'btn', onclick: () => { chosen.clear(); precise = false; save(); draw(); } }, 'Use any provider'),
+                el('button', { class: 'btn primary', onclick: () => openSettings('connection') }, 'Done')));
+    };
+    draw();
+    save();
 }
 
 async function modelPicker() {
@@ -2256,6 +2366,9 @@ async function boot() {
     await refreshChars();
 
     $('#char-search').addEventListener('input', renderChars);
+    $('#sort-recent').addEventListener('click', () => { ui().charSort = 'recent'; persistSettings(); renderChars(); });
+    $('#sort-name').addEventListener('click', () => { ui().charSort = 'name'; persistSettings(); renderChars(); });
+    $('#btn-view').addEventListener('click', () => { const u = ui(); u.charView = u.charView === 'list' ? 'grid' : 'list'; persistSettings(); renderChars(); });
     $('#btn-import').addEventListener('click', () => $('#import-input').click());
     $('#import-input').addEventListener('change', (e) => { importFiles([...e.target.files]); e.target.value = ''; });
     $('#btn-open-settings').addEventListener('click', () => openSettings('connection'));

@@ -202,6 +202,29 @@ export async function exportChat(char, fileName, format = 'jsonl') {
     return res.result;
 }
 
+/**
+ * The providers OpenRouter can route a model to, straight from OpenRouter's public model data.
+ * Returns [{ tag, name, quantization, context, priceIn, priceOut, maxOut }].
+ */
+export async function openRouterEndpoints(modelId) {
+    const [author, ...rest] = String(modelId).split('/');
+    if (!author || !rest.length) throw new Error('This model ID has no provider list.');
+    const slug = rest.join('/').replace(/:.*$/, '');
+    const r = await fetch(`https://openrouter.ai/api/v1/models/${encodeURIComponent(author)}/${slug.split('/').map(encodeURIComponent).join('/')}/endpoints`);
+    if (!r.ok) throw new Error(`OpenRouter didn't return a provider list (${r.status}).`);
+    const j = await r.json();
+    const list = j?.data?.endpoints || [];
+    return list.map(e => ({
+        tag: e.tag || e.provider_slug || String(e.provider_name || '').toLowerCase(),
+        name: e.provider_name || e.tag,
+        quantization: e.quantization || 'unknown',
+        context: e.context_length || null,
+        priceIn: e.pricing ? Number(e.pricing.prompt) * 1e6 : null,
+        priceOut: e.pricing ? Number(e.pricing.completion) * 1e6 : null,
+        maxOut: e.max_completion_tokens || null,
+    })).filter(e => e.tag);
+}
+
 /** Saves an image into SillyTavern's user images folder; returns its server path. */
 export async function uploadImage(base64, format, folder, fileName) {
     const res = await post('/api/images/upload', { image: base64, format, ch_name: folder, filename: fileName });
