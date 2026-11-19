@@ -577,7 +577,8 @@ function generationBody(messages) {
             body.provider = o.openrouter_providers;
             body.allow_fallbacks = o.openrouter_allow_fallbacks ?? true;
         }
-        if (rule.precise) body.quantizations = PRECISE_QUANTS;
+        // Providers you ticked whose precision OpenRouter doesn't list are trusted, so "unknown" is allowed for them.
+        if (rule.precise) body.quantizations = rule.only.length && rule.trustUnknown ? [...PRECISE_QUANTS, 'unknown'] : PRECISE_QUANTS;
         body.middleout = o.openrouter_middleout || 'auto';
     } else {
         body.custom_url = c.customUrl;
@@ -1381,14 +1382,14 @@ const COMPRESSED = new Set(['int4', 'int8', 'fp4', 'mxfp4', 'nvfp4', 'fp6']);
 
 function modelRule(model) {
     const r = ui().modelProviders?.[model] || {};
-    return { only: r.only || [], names: r.names || r.only || [], precise: !!r.precise };
+    return { only: r.only || [], names: r.names || r.only || [], precise: !!r.precise, trustUnknown: !!r.trustUnknown };
 }
 
 function setModelRule(model, rule) {
     const u = ui();
     u.modelProviders ??= {};
     if (!rule.only.length && !rule.precise) delete u.modelProviders[model];
-    else u.modelProviders[model] = { only: rule.only, names: rule.names, precise: rule.precise };
+    else u.modelProviders[model] = { only: rule.only, names: rule.names, precise: rule.precise, trustUnknown: !!rule.trustUnknown };
     persistSettings();
 }
 
@@ -1425,9 +1426,11 @@ async function providerPicker(model) {
     const names = new Map(eps.map(e => [e.tag, e.name]));
     rule.only.forEach((t, k) => { if (!names.has(t)) names.set(t, rule.names[k] || t); });
     let precise = rule.precise;
+    const quantOf = new Map(eps.map(e => [e.tag, e.quantization || 'unknown']));
     const save = () => {
         const only = [...chosen];
-        setModelRule(model, { only, names: only.map(t => names.get(t) || t), precise });
+        const trustUnknown = only.some(t => (quantOf.get(t) || 'unknown') === 'unknown');
+        setModelRule(model, { only, names: only.map(t => names.get(t) || t), precise, trustUnknown });
         status.textContent = only.length ? `Only ${only.map(t => names.get(t) || t).join(', ')}${precise ? ', full precision' : ''}.` : (precise ? 'Any provider at full precision.' : 'Any provider (OpenRouter decides).');
     };
     const status = el('p', { class: 'status-line ok' });
@@ -1453,14 +1456,26 @@ async function providerPicker(model) {
         for (const e of known) {
             const cb = el('input', { type: 'checkbox' });
             cb.checked = chosen.has(e.tag);
-            const dim = precise && COMPRESSED.has(e.quantization);
-            cb.addEventListener('change', () => { if (cb.checked) chosen.add(e.tag); else chosen.delete(e.tag); save(); });
-            const meta = [e.quantization && e.quantization !== 'unknown' ? e.quantization.toUpperCase() : (e.quantization ? 'precision not stated' : ''),
+            const unknown = !e.quantization || e.quantization === 'unknown';
+            const compressed = COMPRESSED.has(e.quantization);
+            // What the request will really do: compressed ones are always blocked by the filter;
+            // ones without a listed precision only pass when you tick them yourself.
+            const blocked = precise && (compressed || (unknown && !chosen.has(e.tag)));
+            const note = !precise ? '' : compressed ? (chosen.has(e.tag) ? ' · ⚠ blocked by the filter above' : ' · skipped by the filter above')
+                : unknown ? (chosen.has(e.tag) ? ' · allowed because you picked it' : ' · blocked unless you tick it') : '';
+            const dim = blocked;
+            cb.addEventListener('change', () => { if (cb.checked) chosen.add(e.tag); else chosen.delete(e.tag); save(); draw(); });
+            const meta = [e.quantization && e.quantization !== 'unknown' ? e.quantization.toUpperCase() : 'precision not listed',
                 e.context ? `${fmtTokens(e.context)} context` : '',
                 (e.priceIn !== undefined && e.priceIn !== null) ? `${fmtPrice(e.priceIn)} in / ${fmtPrice(e.priceOut)} out` : ''].filter(Boolean).join(' · ');
             list.append(el('label', { class: 'list-item prov' + (dim ? ' dim' : '') },
-                el('div', { class: 'li-main' }, el('b', {}, e.name), el('span', {}, `${meta}${dim ? ' · skipped by the filter above' : ''}`), el('span', { class: 'slug' }, e.tag)),
+                el('div', { class: 'li-main' }, el('b', {}, e.name), el('span', {}, `${meta}${note}`), el('span', { class: 'slug' }, e.tag)),
                 cb));
+        }
+        const blockedTicked = precise ? [...chosen].filter(t => COMPRESSED.has(quantOf.get(t))) : [];
+        if (blockedTicked.length) {
+            const allBlocked = blockedTicked.length === chosen.size;
+            list.append(el('p', { class: 'status-line err' }, `${blockedTicked.map(t => names.get(t) || t).join(', ')} ${blockedTicked.length === 1 ? 'is' : 'are'} compressed below FP8, so the filter blocks ${blockedTicked.length === 1 ? 'it' : 'them'}.${allBlocked ? ' With nothing else ticked, every request would fail: untick the filter or pick another provider.' : ''}`));
         }
         const manual = el('input', { placeholder: 'Add a slug, e.g. z-ai', autocapitalize: 'off', spellcheck: 'false' });
         manual.addEventListener('keydown', (ev) => {
