@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        handleTestIntent(intent)
         web = WebView(this)
         web.setBackgroundColor(Color.parseColor("#16171d"))
         setContentView(web)
@@ -185,6 +187,24 @@ class MainActivity : Activity() {
 
     private val bridge = Bridge()
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleTestIntent(intent)
+    }
+
+    private fun handleTestIntent(intent: Intent?) {
+        // Emulator test build only: load a model pushed to /data/local/tmp and start the engine.
+        intent?.getStringExtra("llmTest")?.takeIf { BuildConfig.TEST_AUTH_PASSWORD.isNotEmpty() }?.let { path ->
+            thread(name = "llm-test") {
+                try {
+                    val src = File(path)
+                    src.copyTo(File(LocalLlm.modelsDir(this), src.name), overwrite = true)
+                    LocalLlm.start(this, src.name, 1024, 2)
+                } catch (e: Exception) { Log.e("STLlm", "test start failed", e) }
+            }
+        }
+    }
+
     /**
      * Exposes [Bridge] to the app's own pages only.
      *
@@ -224,6 +244,15 @@ class MainActivity : Activity() {
             "toast" -> { bridge.toast(args.optString(0)); null }
             "serverLog" -> bridge.serverLog()
             "restartServer" -> { bridge.restartServer(); null }
+            "llm" -> {
+                // May touch the network or disk, so it runs off the UI thread and replies when done.
+                val id = msg.optInt("id")
+                thread(name = "st-llm") {
+                    val r = try { bridge.llm(args.optString(0), args.optString(1)) } catch (e: Exception) { JSONObject().put("error", e.message ?: "failed").toString() }
+                    handler.post { reply.postMessage(JSONObject().put("id", id).put("result", r).toString()) }
+                }
+                return
+            }
             else -> null
         }
         if (msg.has("id") && msg.optBoolean("reply")) {
@@ -278,6 +307,27 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun serverLog(): String = ServerService.logTail(200)
 
+        /** On-device models. Every action returns the current status JSON (or the log). */
+        @JavascriptInterface
+        fun llm(action: String, argsJson: String): String {
+            val a = try { JSONObject(argsJson.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            val ctx = this@MainActivity
+            when (action) {
+                "start" -> LocalLlm.start(ctx, a.optString("name"), a.optInt("ctx", 4096), a.optInt("threads", 0))
+                "stop" -> LocalLlm.stop()
+                "delete" -> LocalLlm.delete(ctx, a.optString("name"))
+                "download" -> LocalLlm.download(ctx, a.optString("url"), a.optString("name"))
+                "cancel" -> LocalLlm.cancel()
+                "import" -> handler.post {
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    try { startActivityForResult(i, 43) } catch (e: Exception) { toast("No file picker: ${e.message}") }
+                }
+                "log" -> return LocalLlm.logTail(120)
+                "hfFiles" -> return LocalLlm.hfFiles(a.optString("repo"))
+            }
+            return LocalLlm.statusJson(ctx)
+        }
+
         @JavascriptInterface
         fun restartServer() = handler.post {
             startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_STOP))
@@ -317,7 +367,8 @@ class MainActivity : Activity() {
                 saveFile: function (name, base64, mime) { call('saveFile', [String(name), String(base64), String(mime)]); },
                 toast: function (msg) { call('toast', [String(msg)]); },
                 serverLog: function () { return call('serverLog', [], true); },
-                restartServer: function () { call('restartServer'); }
+                restartServer: function () { call('restartServer'); },
+                llm: function (action, args) { return call('llm', [String(action), JSON.stringify(args || {})], true); }
               });
             })();
         """.trimIndent()
@@ -326,6 +377,10 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 43) {
+            data?.data?.takeIf { resultCode == RESULT_OK }?.let { uri -> LocalLlm.importUri(this, uri) }
+            return
+        }
         if (requestCode != 42) return
         val cb = fileCallback ?: return
         fileCallback = null

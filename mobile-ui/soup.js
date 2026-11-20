@@ -50,6 +50,24 @@ export function measure(text) {
     };
 }
 
+/** Share of 4-word phrases in the text that are unique (1 = no repetition). Lower means looping. */
+export function phraseVariety(text) {
+    const words = String(text || '')
+        .replace(/<[^>]{0,400}>/g, ' ')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean);
+    if (words.length < 60) return 1;
+    const seen = new Set();
+    let total = 0;
+    for (let i = 0; i + 4 <= words.length; i++) {
+        seen.add(words.slice(i, i + 4).join(' '));
+        total++;
+    }
+    return seen.size / total;
+}
+
 /**
  * Watches one growing stream (the reply or the thinking).
  * baseline: recent chat text, so chats that normally mix languages aren't flagged.
@@ -61,6 +79,7 @@ export class SoupWatch {
         this.baseGlue = b.gluedRate;
         this.checkedAt = 0;
         this.hits = 0;
+        this.loopHits = 0;
     }
 
     /** Returns null, or { cutAt } once the stream has clearly turned into soup. */
@@ -69,9 +88,12 @@ export class SoupWatch {
         this.checkedAt = text.length;
         const win = text.slice(-600);
         if (this.isSoup(measure(win))) this.hits++; else this.hits = 0;
-        // Two bad windows in a row, so one odd line (a quoted spell, a foreign name) never triggers it.
+        // Repetition loops: the same few phrases over and over.
+        if (phraseVariety(text.slice(-1500)) < 0.3) this.loopHits++; else this.loopHits = 0;
+        // Two bad windows in a row, so one odd line (a quoted spell, a chant) never triggers it.
+        if (this.loopHits >= 2) return { cutAt: this.loopOnset(text), kind: 'loop' };
         if (this.hits < 2) return null;
-        return { cutAt: this.onset(text) };
+        return { cutAt: this.onset(text), kind: 'soup' };
     }
 
     isSoup(m) {
@@ -96,5 +118,17 @@ export class SoupWatch {
         const before = text.slice(0, start);
         const brk = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('. '), before.lastIndexOf('。'));
         return brk > 0 && brk > start - 300 ? brk + 1 : start;
+    }
+
+    /** Where the loop starts: the first point from which the text is mostly repetition. */
+    loopOnset(text) {
+        const from = Math.max(0, text.length - 4000);
+        let start = Math.max(0, text.length - 1500);
+        for (let p = from; p < text.length - 800; p += 50) {
+            if (phraseVariety(text.slice(p, p + 800)) < 0.4) { start = p; break; }
+        }
+        const before = text.slice(0, start);
+        const brk = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('. '), before.lastIndexOf('." '));
+        return brk > 0 && brk > start - 400 ? brk + 1 : start;
     }
 }

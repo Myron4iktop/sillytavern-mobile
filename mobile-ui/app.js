@@ -127,8 +127,42 @@ function persistSettings() {
 // ------------------------------------------------------------------------
 // Connection helpers
 // ------------------------------------------------------------------------
+const LOCAL_URL = 'http://127.0.0.1:18081/v1';
+function localCfg() {
+    const u = ui();
+    u.local ||= { on: false, model: '', ctx: 4096, threads: 0 };
+    return u.local;
+}
+/** Talks to the on-device engine through the app; resolves to parsed JSON. */
+async function llm(action, args = {}) {
+    if (!window.AndroidBridge?.llm) throw new Error('On-device models need the Android app.');
+    const raw = await window.AndroidBridge.llm(action, args);
+    if (action === 'log') return raw;
+    const r = JSON.parse(raw || '{}');
+    if (r.error) throw new Error(r.error);
+    return r;
+}
+
+/** Starts the chosen on-device model if it isn't running yet, and waits until it can answer. */
+async function ensureLocal() {
+    const L = localCfg();
+    let st = await llm('status');
+    if (st.state === 'ready' && st.model === L.model && st.ctx === Number(L.ctx)) return;
+    if (!(st.state === 'loading' && st.model === L.model)) st = await llm('start', { name: L.model, ctx: Number(L.ctx) || 4096, threads: Number(L.threads) || 0 });
+    toast(`Loading ${L.model.replace(/\.gguf$/i, '')}…`, 4000);
+    const until = Date.now() + 5 * 60_000;
+    while (Date.now() < until) {
+        await new Promise(r => setTimeout(r, 700));
+        st = await llm('status');
+        if (st.state === 'ready') return;
+        if (st.state !== 'loading') throw new Error(st.message || 'The on-device model stopped.');
+    }
+    throw new Error('The on-device model took too long to load.');
+}
+
 function conn() {
     const o = oai();
+    if (localCfg().on) return { source: 'custom', customUrl: LOCAL_URL, model: localCfg().model, local: true };
     const source = o.chat_completion_source === 'custom' ? 'custom' : 'openrouter';
     return {
         source,
@@ -146,6 +180,7 @@ function impConn() {
 
 function connReady(c) {
     if (!c?.model || c.model === 'OR_Website') return false;
+    if (c.local) return true;
     if (c.source === 'custom' && !c.customUrl) return false;
     if (c.source === 'openrouter' && !hasKey('openrouter')) return false;
     return true;
@@ -158,6 +193,7 @@ function hasKey(source) {
 
 function isConnected() {
     const c = conn();
+    if (c.local) return !!c.model;
     if (oai().chat_completion_source !== 'openrouter' && oai().chat_completion_source !== 'custom') return false;
     if (!c.model || c.model === 'OR_Website') return false;
     if (c.source === 'custom' && !c.customUrl) return false;
@@ -168,6 +204,7 @@ function isConnected() {
 function modelLabel() {
     const c = conn();
     if (!isConnected()) return 'Not connected';
+    if (c.local) return 'On phone · ' + c.model.replace(/\.gguf$/i, '');
     return c.model.split('/').pop();
 }
 
@@ -593,6 +630,10 @@ function generationBody(messages, c = conn()) {
         // Providers you ticked whose precision OpenRouter doesn't list are trusted, so "unknown" is allowed for them.
         if (rule.precise) body.quantizations = rule.only.length && rule.trustUnknown ? [...PRECISE_QUANTS, 'unknown'] : PRECISE_QUANTS;
         body.middleout = o.openrouter_middleout || 'auto';
+    } else if (c.local) {
+        body.custom_url = c.customUrl;
+        if (Number(o.min_p_openai) > 0) body.min_p = Number(o.min_p_openai);
+        if (Number(o.repetition_penalty_openai) && Number(o.repetition_penalty_openai) !== 1) body.repeat_penalty = Number(o.repetition_penalty_openai);
     } else {
         body.custom_url = c.customUrl;
         body.custom_include_body = o.custom_include_body || '';
@@ -613,6 +654,9 @@ async function generate(mode = 'normal', opts = {}) {
     if (imp && !connReady(imp)) { openSettings('connection'); toast(imp.source === 'openrouter' ? 'Save an OpenRouter key to use that model for writing your replies' : 'Set your OpenAI-compatible URL to use that model for writing your replies'); return; }
     if (!imp && !isConnected()) { openSettings('connection'); toast('Set up a connection first'); return; }
     const useConn = imp || conn();
+    if (useConn.local) {
+        try { await ensureLocal(); } catch (e) { toast(e.message, 5000); return; }
+    }
     const persona = currentPersona();
     const history = S.messages.filter(m => !m.is_system);
     let target = null;
@@ -635,8 +679,12 @@ async function generate(mode = 'normal', opts = {}) {
     const wi = activateWorldInfo(books, promptHistory, { charName: S.char.name, userName: persona.name, char: S.char },
         S.settings.world_info_settings || {});
     if (ui().compactOld) promptHistory = compactHistory(promptHistory);
+    // An on-device model only has the context it was started with.
+    const promptOai = useConn.local
+        ? { ...oai(), openai_max_context: Math.min(Number(oai().openai_max_context) || 8192, Number(localCfg().ctx) || 4096) }
+        : oai();
     let { messages, stats } = buildPrompt({
-        oai: oai(), powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
+        oai: promptOai, powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
         persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
     });
     messages = await inlineImages(messages);
@@ -694,7 +742,7 @@ async function generate(mode = 'normal', opts = {}) {
                 if (soup && !soupHit) {
                     const r = soup.reasoning.check(reasoning);
                     const t = r ? null : soup.text.check(text);
-                    if (r || t) { soupHit = { field: r ? 'reasoning' : 'text', cutAt: (r || t).cutAt }; ctrl.abort(); return; }
+                    if (r || t) { soupHit = { field: r ? 'reasoning' : 'text', cutAt: (r || t).cutAt, kind: (r || t).kind }; ctrl.abort(); return; }
                 }
                 if (mode === 'impersonate') { $('#input').value = text; autoGrow(); return; }
                 const now = performance.now();
@@ -732,7 +780,9 @@ async function generate(mode = 'normal', opts = {}) {
         result[soupHit.field] = (result[soupHit.field] || '').slice(0, soupHit.cutAt).replace(/\s+$/, '');
         const where = soupHit.field === 'reasoning' ? 'thinking' : 'reply';
         if (!result.text) {
-            error = new Error(`Stopped: the model's ${where} turned into gibberish, so nothing usable came back.`);
+            error = new Error(soupHit.kind === 'loop'
+                ? `Stopped: the model's ${where} got stuck repeating itself, so nothing usable came back.`
+                : `Stopped: the model's ${where} turned into gibberish, so nothing usable came back.`);
             error.soup = true;
         }
     }
@@ -775,7 +825,7 @@ async function generate(mode = 'normal', opts = {}) {
     if (soupHit) target.extra.stopped_gibberish = true;
     rerenderMessage(idx);
     if (error) $('#messages').append(el('div', { class: 'msg-error' }, error.message));
-    if (soupHit && !autoRetry) $('#messages').append(soupNote(`Stopped early: the model's ${soupHit.field === 'reasoning' ? 'thinking' : 'reply'} turned into gibberish. The part before that was kept.`));
+    if (soupHit && !autoRetry) $('#messages').append(soupNote(`Stopped early: the model's ${soupHit.field === 'reasoning' ? 'thinking' : 'reply'} ${soupHit.kind === 'loop' ? 'got stuck repeating itself' : 'turned into gibberish'}. The part before that was kept.`));
     showCtxNote();
     scrollToEnd();
     await saveChatNow();
@@ -1325,13 +1375,168 @@ function openSettings(tab = 'connection') {
     ({ connection: connectionTab, persona: personaTab, preset: presetTab, advanced: advancedTab })[tab](content);
 }
 
+function fmtBytes(n) {
+    if (!(n > 0)) return '';
+    return n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + ' GB' : Math.round(n / 1e6) + ' MB';
+}
+
+/** "On this phone": manage .gguf models and run one with the bundled llama.cpp engine. */
+function localPanel(box) {
+    const L = localCfg();
+    if (!window.AndroidBridge?.llm) {
+        box.append(el('p', { class: 'hint' }, 'On-device models run inside the Android app. Open this screen there to add and run one.'));
+        return;
+    }
+    box.append(el('p', { class: 'hint' }, 'Runs a small model on your phone with llama.cpp: no internet or key needed, and nothing leaves the phone. Expect it to be slower and simpler than big online models.'));
+
+    const status = el('div', { class: 'local-status' });
+    const list = el('div', { class: 'local-models' });
+    const transfer = el('div', { class: 'local-transfer', hidden: true });
+    let last = null;
+
+    const run = async (name) => {
+        L.model = name; persistSettings();
+        try { await llm('start', { name, ctx: Number(L.ctx) || 4096, threads: Number(L.threads) || 0 }); } catch (e) { toast(e.message); }
+        refresh();
+    };
+
+    function draw(st) {
+        last = st;
+        const running = st.state === 'ready' || st.state === 'loading';
+        status.className = 'local-status ' + st.state;
+        status.replaceChildren(
+            el('span', { class: 'dot' }),
+            el('span', {}, st.state === 'ready' ? `Running ${st.model.replace(/\.gguf$/i, '')} · ${fmtTokens(st.ctx)} context`
+                : st.state === 'loading' ? st.message || 'Loading…'
+                : st.state === 'error' ? st.message
+                : 'Not running. It starts by itself when you send a message.'),
+            running ? el('button', { class: 'btn small', onclick: async () => { await llm('stop'); refresh(); } }, 'Stop') : '');
+
+        if (!st.models.length) {
+            list.replaceChildren(el('p', { class: 'hint' }, 'No models yet. Add one below.'));
+        } else {
+            list.replaceChildren(...st.models.map(m => {
+                const chosen = m.name === L.model;
+                const live = running && st.model === m.name;
+                return el('div', { class: 'local-model' + (chosen ? ' on' : '') },
+                    el('button', { class: 'lm-pick', onclick: () => { L.model = m.name; persistSettings(); draw(last); } },
+                        el('span', { class: 'radio' }), el('span', { class: 'lm-name' }, m.name.replace(/\.gguf$/i, '')),
+                        el('span', { class: 'lm-size' }, fmtBytes(m.size))),
+                    live ? '' : el('button', { class: 'btn small', onclick: () => run(m.name) }, 'Run'),
+                    el('button', { class: 'icon-btn', title: 'Delete', onclick: async () => {
+                        if (!confirm(`Delete ${m.name} from this phone?`)) return;
+                        if (L.model === m.name) { L.model = ''; persistSettings(); }
+                        draw(await llm('delete', { name: m.name }));
+                    } }, icon(ICONS.trash)));
+            }));
+        }
+        if (!L.model && st.models.length) { L.model = st.models[0].name; persistSettings(); }
+
+        const t = st.transfer;
+        transfer.hidden = !t && !st.transferError;
+        if (t) {
+            const pct = t.total > 0 ? Math.min(100, Math.round(t.done / t.total * 100)) : null;
+            transfer.replaceChildren(
+                el('div', { class: 'lt-head' }, el('span', {}, `Saving ${t.name}`),
+                    el('span', {}, pct == null ? fmtBytes(t.done) : `${pct}% · ${fmtBytes(t.done)} of ${fmtBytes(t.total)}`)),
+                el('div', { class: 'lt-bar' }, el('i', { style: `width:${pct ?? 30}%` + (pct == null ? ';opacity:.5' : '') })),
+                el('button', { class: 'btn small', onclick: () => llm('cancel').then(draw) }, 'Cancel'));
+        } else if (st.transferError) {
+            transfer.replaceChildren(el('p', { class: 'status-line err' }, st.transferError));
+        }
+    }
+
+    let timer = 0;
+    async function refresh() {
+        clearTimeout(timer);
+        if (!box.isConnected && last) return;
+        try { draw(await llm('status')); } catch (e) { status.textContent = e.message; }
+        const busy = last && (last.transfer || last.state === 'loading');
+        timer = setTimeout(refresh, busy ? 700 : 2500);
+    }
+
+    box.append(el('h3', {}, 'Engine'), status, el('h3', {}, 'Your models'), list, transfer);
+
+    // Adding models
+    const repo = el('input', { placeholder: 'LiquidAI/LFM3-1.7B-GGUF', value: L.lastRepo || 'LiquidAI/LFM3-1.7B-GGUF', autocapitalize: 'off', spellcheck: 'false' });
+    const files = el('div', { class: 'hf-files' });
+    const listFiles = async () => {
+        L.lastRepo = repo.value.trim(); persistSettings();
+        files.replaceChildren(el('p', { class: 'hint' }, 'Looking…'));
+        try {
+            const r = await llm('hfFiles', { repo: L.lastRepo || repo.placeholder });
+            if (!r.files.length) { files.replaceChildren(el('p', { class: 'hint' }, 'No .gguf files in that repo. Look for one whose name ends in -GGUF.')); return; }
+            const best = r.files.find(f => /Q4_K_M/i.test(f.path)) || r.files.find(f => /Q4/i.test(f.path));
+            files.replaceChildren(...r.files.map(f => el('button', {
+                class: 'hf-file' + (f === best ? ' best' : ''),
+                onclick: async () => {
+                    if (last?.transfer) { toast('Wait for the current download to finish'); return; }
+                    draw(await llm('download', { url: f.url, name: f.path.split('/').pop() }));
+                    refresh();
+                },
+            }, el('span', {}, f.path.split('/').pop()), el('span', { class: 'lm-size' }, fmtBytes(f.size) + (f === best ? ' · good pick' : '')))),
+            el('p', { class: 'hint' }, 'Q4_K_M is the usual balance of size and quality. Bigger numbers (Q5, Q6, Q8) are a bit better but slower and need more memory. Avoid F16/BF16 on a phone.'));
+        } catch (e) { files.replaceChildren(el('p', { class: 'status-line err' }, e.message)); }
+    };
+    const link = el('input', { placeholder: 'https://…/model.gguf', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false' });
+    box.append(el('h3', {}, 'Add a model'),
+        el('button', { class: 'btn block', onclick: async () => { draw(await llm('import')); setTimeout(refresh, 1500); } }, 'Pick a .gguf file on this phone'),
+        el('label', { class: 'field', style: 'margin-top:12px' }, el('span', {}, 'Or get one from Hugging Face'),
+            el('div', { class: 'field-row' }, repo, el('div', { style: 'flex:0' }, el('button', { class: 'btn small', onclick: listFiles }, 'Show files')))),
+        files,
+        el('label', { class: 'field' }, el('span', {}, 'Or paste a direct download link'),
+            el('div', { class: 'field-row' }, link, el('div', { style: 'flex:0' }, el('button', { class: 'btn small', onclick: async () => {
+                const u = link.value.trim(); if (!/^https?:\/\//.test(u)) { toast('Paste a link starting with https://'); return; }
+                draw(await llm('download', { url: u, name: decodeURIComponent(u.split('?')[0].split('/').pop()) })); link.value = ''; refresh();
+            } }, 'Download')))));
+
+    // Engine settings
+    const ctxSel = el('select', {}, ...[2048, 4096, 8192, 16384, 32768].map(n => el('option', { value: n, selected: Number(L.ctx) === n }, fmtTokens(n))));
+    ctxSel.addEventListener('change', () => { L.ctx = Number(ctxSel.value); persistSettings(); });
+    const cores = last?.cores || navigator.hardwareConcurrency || 8;
+    const thSel = el('select', {}, el('option', { value: 0 }, 'Auto'), ...Array.from({ length: Math.min(cores, 12) - 1 }, (_, i) => i + 2).map(n => el('option', { value: n, selected: Number(L.threads) === n }, String(n))));
+    thSel.addEventListener('change', () => { L.threads = Number(thSel.value); persistSettings(); });
+    const logBox = el('pre', { class: 'log', hidden: true });
+    box.append(el('h3', {}, 'Engine settings'),
+        el('div', { class: 'two-col' },
+            el('label', { class: 'field' }, el('span', {}, 'Context size'), ctxSel),
+            el('label', { class: 'field' }, el('span', {}, 'CPU threads'), thSel)),
+        el('p', { class: 'hint' }, 'More context remembers more of the chat but uses more memory and makes each reply start slower. 4k–8k suits most phones. Changes apply the next time the model starts. Your preset’s context size is capped to this while the on-device model is used. A 1.7B model at Q4 needs about 1.5 GB of free memory; a 4B one about 3 GB.'),
+        el('button', { class: 'btn', onclick: async () => { logBox.hidden = !logBox.hidden; logBox.textContent = await llm('log'); logBox.scrollTop = logBox.scrollHeight; } }, 'Engine log'),
+        logBox);
+
+    const test = el('p', { class: 'status-line' });
+    box.append(el('button', {
+        class: 'btn block', style: 'margin-top:14px', onclick: async () => {
+            if (!L.model) { test.className = 'status-line err'; test.textContent = 'Add and choose a model first.'; return; }
+            test.className = 'status-line'; test.textContent = 'Starting the model and sending a test message…';
+            try {
+                await ensureLocal();
+                const t0 = performance.now();
+                const r = await api.generate({ ...generationBody([{ role: 'user', content: 'Reply with the single word: ready' }]), stream: false, max_tokens: 20 });
+                test.className = 'status-line ok';
+                test.textContent = `Working (${((performance.now() - t0) / 1000).toFixed(1)} s). The model replied: “${(r.text || r.reasoning || '').trim().slice(0, 60)}”`;
+            } catch (e) { test.className = 'status-line err'; test.textContent = e.message; }
+            refresh();
+        },
+    }, 'Test'), test);
+    refresh();
+}
+
 function connectionTab(box) {
     const o = oai();
     const c = conn();
+    const pick = (src, local) => () => {
+        localCfg().on = local;
+        if (src) o.chat_completion_source = src;
+        S.settings.main_api = 'openai'; persistSettings(); openSettings('connection');
+    };
     const seg = el('div', { class: 'seg' },
-        el('button', { class: c.source === 'openrouter' ? 'on' : '', onclick: () => { o.chat_completion_source = 'openrouter'; S.settings.main_api = 'openai'; persistSettings(); openSettings('connection'); } }, 'OpenRouter'),
-        el('button', { class: c.source === 'custom' ? 'on' : '', onclick: () => { o.chat_completion_source = 'custom'; S.settings.main_api = 'openai'; persistSettings(); openSettings('connection'); } }, 'OpenAI-compatible'));
+        el('button', { class: !c.local && c.source === 'openrouter' ? 'on' : '', onclick: pick('openrouter', false) }, 'OpenRouter'),
+        el('button', { class: !c.local && c.source === 'custom' ? 'on' : '', onclick: pick('custom', false) }, 'OpenAI-compatible'),
+        el('button', { class: c.local ? 'on' : '', onclick: pick(null, true) }, 'On this phone'));
     box.append(seg);
+    if (c.local) { localPanel(box); return; }
 
     if (c.source === 'custom') {
         const url = el('input', { value: o.custom_url || '', placeholder: 'https://api.example.com/v1', inputmode: 'url', autocapitalize: 'off', spellcheck: 'false' });
@@ -1821,9 +2026,9 @@ function advancedTab(box) {
             return el('label', { class: 'toggle' }, el('span', {}, label), cb);
         };
         box.append(el('h3', {}, 'Gibberish guard'),
-            tg('Stop replies that turn into gibberish', 'soupGuard'),
+            tg('Stop replies that turn into gibberish or get stuck repeating', 'soupGuard'),
             tg('Then try once more automatically', 'soupRetry'),
-            el('p', { class: 'hint' }, 'Some models sometimes break down mid-reply into random words from many languages. This stops the reply as soon as that is clear (usually within a few hundred tokens), keeps the good part, and offers to try again, so a broken run doesn’t use your whole response length.'));
+            el('p', { class: 'hint' }, 'Some models sometimes break down mid-reply into random words from many languages, or loop the same few phrases endlessly. This stops the reply as soon as that is clear (usually within a few hundred tokens), keeps the good part, and offers to try again, so a broken run doesn’t use your whole response length.'));
     }
 
     const effort = el('select', {}, ...['auto', 'minimum', 'low', 'medium', 'high', 'maximum'].map(v =>

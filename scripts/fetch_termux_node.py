@@ -8,6 +8,7 @@ Output:
   <out>/runtime/lib/*                   shared libraries node needs (loaded via LD_LIBRARY_PATH)
 """
 import io
+import re
 import os
 import shutil
 import sys
@@ -100,7 +101,8 @@ def main():
     pkgs = parse_packages(raw.decode())
     print(f"index from {mirror}: {len(pkgs)} packages")
 
-    todo, seen = [ROOT_PKG, "ca-certificates"], set()
+    # llama-cpp provides llama-server for on-device models (CPU backend only).
+    todo, seen = [ROOT_PKG, "llama-cpp", "ca-certificates"], set()
     while todo:
         name = todo.pop()
         if name in seen or name in SKIP:
@@ -127,9 +129,22 @@ def main():
             if name == ROOT_PKG and rel == "bin/node":
                 with open(os.path.join(jni, "libnode.so"), "wb") as fh:
                     fh.write(tf.extractfile(m).read())
+            elif name == "llama-cpp" and rel == "bin/llama-server" and m.isfile():
+                # Executables ship as lib*.so so Android installs them where apps may run them.
+                with open(os.path.join(jni, "libllamaserver.so"), "wb") as fh:
+                    fh.write(tf.extractfile(m).read())
+            elif name == "llama-cpp" and m.isfile() and re.match(r"lib/libggml-cpu[^/]*\.so$", rel):
+                # ggml loads its CPU backend from the executable's own folder.
+                data = tf.extractfile(m).read()
+                with open(os.path.join(jni, os.path.basename(rel)), "wb") as fh:
+                    fh.write(data)
+                with open(os.path.join(lib, os.path.basename(rel)), "wb") as fh:
+                    fh.write(data)
             elif rel == "etc/tls/cert.pem" and m.isfile():
                 with open(os.path.join(out, "runtime", "cert.pem"), "wb") as fh:
                     fh.write(tf.extractfile(m).read())
+            elif re.match(r"lib/libggml-(vulkan|opencl)", rel):
+                continue  # GPU backends: driver support on phones is patchy; CPU only.
             elif rel.startswith("lib/") and "/" not in rel[4:] and ".so" in rel:
                 base = os.path.basename(rel)
                 if m.issym():
@@ -143,6 +158,9 @@ def main():
             fh.write(f"{base} {target}\n")
     if not os.path.exists(os.path.join(jni, "libnode.so")):
         raise SystemExit("node binary not found in package")
+    if not os.path.exists(os.path.join(jni, "libllamaserver.so")):
+        raise SystemExit("llama-server binary not found in package")
+    print("jniLibs:", sorted(os.listdir(jni)))
     print("libs:", sorted(os.listdir(lib)))
 
 

@@ -269,6 +269,7 @@ class ServerService : Service() {
 
     override fun onDestroy() {
         stopServer()
+        LocalLlm.stop()
         super.onDestroy()
     }
 }

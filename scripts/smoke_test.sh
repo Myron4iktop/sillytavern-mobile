@@ -42,6 +42,29 @@ echo "$models" | grep -q '"id"' || fail "HTTPS request from the server failed"
 curl -s $AUTH -b $J -H "X-CSRF-Token: $TOKEN" -H 'Content-Type: application/json' -d '{}' \
   http://127.0.0.1:18000/api/characters/all | head -c 200; echo
 
+# On-device engine: push a tiny model, have the test build start llama-server, then chat through SillyTavern.
+TINY="${2:-}"
+if [ -n "$TINY" ] && [ -f "$TINY" ]; then
+  echo "Testing on-device engine…"
+  adb push "$TINY" /data/local/tmp/tiny.gguf && adb shell chmod 644 /data/local/tmp/tiny.gguf
+  adb shell am start -n $PKG/.MainActivity --es llmTest /data/local/tmp/tiny.gguf
+  adb forward tcp:18081 tcp:18081
+  ok=0
+  for i in $(seq 1 60); do
+    if curl -s -m 2 http://127.0.0.1:18081/health | grep -q ok; then ok=1; echo "engine healthy after ~$((i*2))s"; break; fi
+    sleep 2
+  done
+  adb logcat -d -s STLlm:* | tail -40
+  [ $ok = 1 ] || fail "llama-server never became healthy"
+  reply=$(curl -s $AUTH -b $J -c $J -H "X-CSRF-Token: $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"chat_completion_source":"custom","custom_url":"http://127.0.0.1:18081/v1","model":"tiny.gguf","stream":false,"max_tokens":24,"messages":[{"role":"user","content":"Once upon a time"}]}' \
+    http://127.0.0.1:18000/api/backends/chat-completions/generate)
+  echo "local reply: $(echo "$reply" | head -c 400)"
+  echo "$reply" | grep -q '"content"' || fail "chat through SillyTavern to the on-device engine failed"
+else
+  echo "No tiny model given; skipping on-device engine test"
+fi
+
 # Bring the app to the front again (first boot can leave the launcher on top) and give the UI time to load.
 adb shell input keyevent 82 || true
 adb shell am start -n $PKG/.MainActivity

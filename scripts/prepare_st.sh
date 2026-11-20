@@ -52,7 +52,7 @@ fi
 echo "== Fetching Node.js runtime for Android ($ABI)"
 python3 "$ROOT/scripts/fetch_termux_node.py" "$BUILD/termux"
 rm -rf "$ROOT/android/app/src/main/jniLibs"; mkdir -p "$JNI"
-cp "$BUILD/termux/jniLibs/$ABI/libnode.so" "$JNI/libnode.so"
+cp "$BUILD/termux/jniLibs/$ABI/"*.so "$JNI/"
 rm -f "$ASSETS/runtime.zip"
 (cd "$BUILD/termux/runtime" && zip -q -r -9 "$ASSETS/runtime.zip" .)
 
