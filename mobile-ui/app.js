@@ -137,6 +137,20 @@ function conn() {
     };
 }
 
+/** The model used for "Write my reply for me", or null to use the chat model. */
+function impConn() {
+    const imp = ui().impersonate;
+    if (!imp?.model) return null;
+    return { source: imp.source === 'custom' ? 'custom' : 'openrouter', customUrl: (oai().custom_url || '').trim().replace(/\/+$/, ''), model: imp.model };
+}
+
+function connReady(c) {
+    if (!c?.model || c.model === 'OR_Website') return false;
+    if (c.source === 'custom' && !c.customUrl) return false;
+    if (c.source === 'openrouter' && !hasKey('openrouter')) return false;
+    return true;
+}
+
 function hasKey(source) {
     const k = api.SECRET[source];
     return Array.isArray(S.secrets[k]) ? S.secrets[k].length > 0 : !!S.secrets[k];
@@ -546,9 +560,8 @@ async function loadWorldBooks() {
     return books;
 }
 
-function generationBody(messages) {
+function generationBody(messages, c = conn()) {
     const o = oai();
-    const c = conn();
     const body = {
         messages,
         model: c.model,
@@ -596,7 +609,10 @@ function generationBody(messages) {
  */
 async function generate(mode = 'normal', opts = {}) {
     if (S.busy) return;
-    if (!isConnected()) { openSettings('connection'); toast('Set up a connection first'); return; }
+    const imp = mode === 'impersonate' ? impConn() : null;
+    if (imp && !connReady(imp)) { openSettings('connection'); toast(imp.source === 'openrouter' ? 'Save an OpenRouter key to use that model for writing your replies' : 'Set your OpenAI-compatible URL to use that model for writing your replies'); return; }
+    if (!imp && !isConnected()) { openSettings('connection'); toast('Set up a connection first'); return; }
+    const useConn = imp || conn();
     const persona = currentPersona();
     const history = S.messages.filter(m => !m.is_system);
     let target = null;
@@ -671,7 +687,7 @@ async function generate(mode = 'normal', opts = {}) {
     const soupBase = S.messages.slice(-6).map(m => m.mes || '').join('\n');
     const soup = ui().soupGuard ? { reasoning: new SoupWatch(soupBase), text: new SoupWatch(soupBase) } : null;
     try {
-        result = await api.generate(generationBody(messages), {
+        result = await api.generate(generationBody(messages, useConn), {
             signal: ctrl.signal,
             onDelta: ({ text, reasoning }) => {
                 result = { text, reasoning };
@@ -959,7 +975,7 @@ function editMessage(i) {
 function toolsSheet() {
     const items = [
         actionItem('image', 'Attach a picture', () => pickImages()),
-        actionItem('user', 'Write my reply for me', () => generate('impersonate')),
+        actionItem('user', impConn() ? `Write my reply for me (${impConn().model.split('/').pop()})` : 'Write my reply for me', () => generate('impersonate')),
     ];
     const li = lastCharIndex();
     if (li === S.messages.length - 1 && li > 0) {
@@ -1363,6 +1379,13 @@ function connectionTab(box) {
             el('p', { class: 'hint', style: 'margin-top:-6px' }, 'Saved for this model only; other models and your OpenRouter account settings are unchanged.'));
     }
 
+    {
+        const ic = impConn();
+        box.append(el('h3', {}, 'Model for “Write my reply for me”'),
+            el('button', { class: 'model-pick', onclick: () => impersonationSheet() },
+                el('span', {}, ic ? `${ic.source === 'openrouter' ? 'OpenRouter' : 'OpenAI-compatible'} · ${ic.model}` : 'Same as chat model'), icon(ICONS.right)));
+    }
+
     const test = el('p', { class: 'status-line' });
     box.append(el('button', {
         class: 'btn block', onclick: async () => {
@@ -1493,10 +1516,46 @@ async function providerPicker(model) {
     save();
 }
 
-async function modelPicker() {
-    const c = conn();
+function impersonationSheet() {
+    const u = ui();
+    const cur = impConn();
+    let source = cur?.source || conn().source;
+    const set = (model) => {
+        u.impersonate = model ? { source, model } : null;
+        persistSettings();
+        openSettings('connection');
+        toast(model ? `“Write my reply for me” now uses ${model.split('/').pop()}` : '“Write my reply for me” uses the chat model again');
+    };
+    const body = el('div');
+    const draw = () => {
+        body.textContent = '';
+        const c = { source, customUrl: (oai().custom_url || '').trim().replace(/\/+$/, ''), model: '' };
+        const ready = source === 'openrouter' ? hasKey('openrouter') : !!c.customUrl;
+        const manual = el('input', { placeholder: 'or type a model ID', autocapitalize: 'off', spellcheck: 'false', value: cur?.source === source ? cur.model : '' });
+        manual.addEventListener('keydown', (e) => { if (e.key === 'Enter' && manual.value.trim()) set(manual.value.trim()); });
+        body.append(
+            el('div', { class: 'seg' },
+                el('button', { class: source === 'openrouter' ? 'on' : '', onclick: () => { source = 'openrouter'; draw(); } }, 'OpenRouter'),
+                el('button', { class: source === 'custom' ? 'on' : '', onclick: () => { source = 'custom'; draw(); } }, 'OpenAI-compatible')),
+            ready ? el('button', { class: 'model-pick', onclick: () => modelPicker({ conn: c, title: 'Model for your replies', current: cur?.model, onPick: (m) => set(m.id) }) },
+                el('span', {}, 'Choose from the model list'), icon(ICONS.right))
+                : el('p', { class: 'status-line err' }, source === 'openrouter' ? 'Save an OpenRouter key on the Connection tab first.' : 'Set your OpenAI-compatible URL on the Connection tab first.'),
+            el('label', { class: 'field' }, manual),
+            el('p', { class: 'hint' }, 'Uses your saved key for that service and your current preset. For OpenRouter models, provider rules you set for that model apply too.'),
+            el('div', { class: 'btn-row' },
+                el('button', { class: 'btn', onclick: () => set(null) }, 'Same as chat model'),
+                el('button', { class: 'btn primary', onclick: () => { if (manual.value.trim()) set(manual.value.trim()); else openSettings('connection'); } }, 'Done')),
+            cur?.source === 'openrouter' ? el('button', { class: 'btn block', style: 'margin-top:10px', onclick: () => providerPicker(cur.model) }, `Providers for ${cur.model.split('/').pop()}`) : null);
+    };
+    openSheet(el('div', {}, el('h2', {}, 'Write my reply for me'),
+        el('p', { class: 'hint' }, 'Pick a different model for writing your replies, for example one that is better at your voice or cheaper.'), body), { tall: true });
+    draw();
+}
+
+async function modelPicker(opts = {}) {
+    const c = opts.conn || conn();
     const o = oai();
-    const box = el('div', {}, el('h2', {}, 'Choose a model'));
+    const box = el('div', {}, el('h2', {}, opts.title || 'Choose a model'));
     const search = el('input', { type: 'search', placeholder: 'Search models', autocomplete: 'off' });
     const list = el('div', {}, el('p', { class: 'hint' }, 'Loading models…'));
     box.append(el('div', { class: 'field' }, search), list);
@@ -1519,6 +1578,7 @@ async function modelPicker() {
             const meta = [m.vision ? 'sees images' : '', m.context ? `${Math.round(m.context / 1000)}k context` : '', m.price !== null && !Number.isNaN(m.price) ? (m.price === 0 ? 'free' : `$${m.price.toFixed(2)}/M in`) : ''].filter(Boolean).join(' · ');
             list.append(el('button', {
                 class: 'list-item', onclick: () => {
+                    if (opts.onPick) { opts.onPick(m); return; }
                     if (c.source === 'custom') o.custom_model = m.id; else o.openrouter_model = m.id;
                     const curCtx = Number(o.openai_max_context) || 0;
                     if (m.context && curCtx > m.context) {
@@ -1532,7 +1592,7 @@ async function modelPicker() {
                     openSettings('connection');
                 },
             }, el('div', { class: 'li-main' }, el('b', {}, m.name), el('span', {}, [m.id, meta].filter(Boolean).join(' · '))),
-            m.id === c.model ? el('span', { class: 'check' }, icon(ICONS.check)) : null));
+            m.id === (opts.current ?? c.model) ? el('span', { class: 'check' }, icon(ICONS.check)) : null));
         }
     };
     search.addEventListener('input', draw);
