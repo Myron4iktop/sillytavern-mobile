@@ -143,6 +143,8 @@ def main():
             elif rel == "etc/tls/cert.pem" and m.isfile():
                 with open(os.path.join(out, "runtime", "cert.pem"), "wb") as fh:
                     fh.write(tf.extractfile(m).read())
+            elif re.match(r"lib/libllama-(?!server|common)[a-z0-9-]+-impl\.so", rel):
+                continue  # other llama.cpp tools (bench, quantize, cli…) aren't used
             elif re.match(r"lib/libggml-(vulkan|opencl)", rel):
                 continue  # GPU backends: driver support on phones is patchy; CPU only.
             elif rel.startswith("lib/") and "/" not in rel[4:] and ".so" in rel:
