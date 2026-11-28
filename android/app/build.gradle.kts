@@ -23,24 +23,23 @@ android {
     signingConfigs {
         create("shared") {
             // The same key must sign every build so new APKs install as updates.
-            // CI provides it from repository secrets (see .github/workflows/build.yml).
-            // The committed signing.keystore is only a fallback until those secrets exist;
-            // delete it (and its history) before the repository goes public.
+            // It comes from the environment (CI: repository secrets); it is never committed.
             val ksFile = System.getenv("STM_KEYSTORE_FILE")
-            storeFile = if (!ksFile.isNullOrEmpty()) file(ksFile) else file("signing.keystore")
-            storePassword = System.getenv("STM_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() } ?: "stmobile"
-            keyAlias = System.getenv("STM_KEY_ALIAS")?.takeIf { it.isNotEmpty() } ?: "stmobile"
-            keyPassword = System.getenv("STM_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: "stmobile"
+            if (!ksFile.isNullOrEmpty()) {
+                storeFile = file(ksFile)
+                storePassword = System.getenv("STM_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("STM_KEY_ALIAS")
+                keyPassword = System.getenv("STM_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
-        }
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("shared")
+            // Without a key (local builds) the release APK falls back to the debug key.
+            signingConfig = if (System.getenv("STM_KEYSTORE_FILE").isNullOrEmpty())
+                signingConfigs.getByName("debug") else signingConfigs.getByName("shared")
         }
     }
 
