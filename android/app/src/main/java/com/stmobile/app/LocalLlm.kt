@@ -176,6 +176,8 @@ object LocalLlm {
             bin.absolutePath, "-m", model.absolutePath,
             "--host", "127.0.0.1", "--port", PORT.toString(),
             "-c", ctxSize.toString(), "-t", t.toString(), "--parallel", "1",
+            // Other apps can reach 127.0.0.1 too: don't expose slot state (it can include the prompt).
+            "--no-slots",
         )
         log("starting: ${cmd.joinToString(" ")}")
         try {

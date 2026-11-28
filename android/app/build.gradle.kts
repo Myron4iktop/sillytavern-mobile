@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = ciVersionCode
-        versionName = "1.19.0-m$ciVersionCode"
+        versionName = "1.19.1-m$ciVersionCode"
         ndk { abiFilters += listOf(System.getenv("ABI") ?: "arm64-v8a") }
         // Only the emulator smoke-test build sets this; phone builds generate a random password per install.
         buildConfigField("String", "TEST_AUTH_PASSWORD", "\"${System.getenv("STM_TEST_AUTH_PASSWORD") ?: ""}\"")

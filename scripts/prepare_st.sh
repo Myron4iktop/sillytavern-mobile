@@ -3,7 +3,7 @@
 # Usage: scripts/prepare_st.sh   (needs: git, node>=20, npm, python3, zip)
 set -euo pipefail
 
-ST_VERSION="${ST_VERSION:-1.19.0}"
+ST_VERSION="${ST_VERSION:-1.19.1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build"
 ST="$BUILD/st"

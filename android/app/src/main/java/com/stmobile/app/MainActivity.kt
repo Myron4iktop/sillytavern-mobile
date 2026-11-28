@@ -22,6 +22,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -42,6 +43,11 @@ class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var appLoaded = false
     private val base = "http://127.0.0.1:${ServerService.PORT}"
+
+    private fun isLocalHost(host: String?) = host != null &&
+        (host == "localhost" || host == "0.0.0.0" || host == "::1" || host == "[::1]" || host.startsWith("127."))
+    /** Exactly this app's server (a prefix check would also match e.g. 127.0.0.1:18000.example.com). */
+    private fun isOwnServer(u: Uri) = u.scheme == "http" && u.host == "127.0.0.1" && u.port == ServerService.PORT
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,10 +83,21 @@ class MainActivity : Activity() {
                 }
             }
 
+            // Nothing on the page may load from other ports on this phone: another app listening there
+            // could ask for a password, and the WebView would answer with this app's one.
+            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
+                val u = req.url
+                if (u.scheme?.startsWith("http") == true && isLocalHost(u.host) && !isOwnServer(u)) {
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val url = req.url.toString()
                 if (url == RETRY_URL) { bridge.retry(); return true }
-                if (url.startsWith(base) || url.startsWith("data:") || url.startsWith("blob:")) return false
+                if (isOwnServer(req.url) || url.startsWith("data:") || url.startsWith("blob:")) return false
+                if (isLocalHost(req.url.host)) return true
                 // External links open in the real browser.
                 try { startActivity(Intent(Intent.ACTION_VIEW, req.url)) } catch (_: Exception) {}
                 return true
