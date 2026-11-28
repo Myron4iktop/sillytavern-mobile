@@ -8,13 +8,21 @@ const CHARS_PER_TOKEN = 3.35;
 export const IMAGE_TOKENS = 800;
 export const estimateTokens = (s) => Math.ceil((s || '').length / CHARS_PER_TOKEN) + 4;
 
-export function substitute(text, ctx) {
+/**
+ * Replaces {{macros}}. `transform` (optional) is applied to every inserted value,
+ * e.g. to escape names before they go into a regex pattern.
+ */
+export function substitute(text, ctx, transform = null) {
     if (!text) return '';
     let out = String(text);
     const now = new Date();
     const map = {
         char: ctx.charName,
         user: ctx.userName,
+        group: ctx.groupNames || ctx.charName,
+        groupnotmuted: ctx.groupNames || ctx.charName,
+        charifnotgroup: ctx.groupNames || ctx.charName,
+        notchar: ctx.notChar || ctx.userName,
         persona: ctx.persona || '',
         description: ctx.char?.description || '',
         personality: ctx.char?.personality || '',
@@ -52,12 +60,13 @@ export function substitute(text, ctx) {
         for (let i = 0; i < n; i++) sum += 1 + Math.floor(Math.random() * d);
         return String(sum);
     });
+    const t = (v) => (transform ? transform(String(v ?? '')) : v);
     for (let pass = 0; pass < 2; pass++) {
         out = out.replace(/\{\{([a-zA-Z]+)\}\}/g, (m, key) => {
             const k = key.toLowerCase();
-            return k in map ? map[k] : m;
+            return k in map ? t(map[k]) : m;
         });
-        out = out.replace(/<USER>/gi, ctx.userName).replace(/<BOT>/gi, ctx.charName);
+        out = out.replace(/<USER>/gi, t(ctx.userName)).replace(/<BOT>/gi, t(ctx.charName));
     }
     out = out.replace(/\{\{trim\}\}\s*/gi, '');
     return out;
@@ -95,7 +104,7 @@ function escapeRx(s) {
 }
 
 /** Basic world-info activation: constant entries plus keyword matches in recent messages. */
-export function activateWorldInfo(books, history, ctx, wiSettings = {}) {
+export function activateWorldInfo(books, history, ctx, wiSettings = {}, { regex } = {}) {
     const depth = Number(wiSettings.world_info_depth ?? 2) || 2;
     const caseSensitive = !!wiSettings.world_info_case_sensitive;
     const wholeWords = wiSettings.world_info_match_whole_words ?? true;
@@ -139,8 +148,10 @@ export function activateWorldInfo(books, history, ctx, wiSettings = {}) {
     active.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
     const out = { before: [], after: [], depth: [] };
     for (const e of active) {
-        const content = substitute(e.content, ctx);
         const pos = Number(e.position ?? 0);
+        let content = substitute(e.content, ctx);
+        if (regex) content = regex(content, pos === 4 ? Number(e.depth ?? 4) : undefined);
+        if (!content) continue;
         if (pos === 0) out.before.push(content);
         else if (pos === 4) out.depth.push({ content, depth: Number(e.depth ?? 4), role: roleName(e.role) });
         else out.after.push(content);
@@ -171,9 +182,16 @@ function getOrder(oai) {
  * @param {string} p.persona persona description
  * @param {object} p.wi world info result from activateWorldInfo
  * @param {string} [p.impersonate] if set, ask the model to write as the user
+ * @param {object} [p.group] group chat: { names, cards: {description, personality, scenario, mesExamples} | null }
+ * @param {object} [p.memory] summary of older messages: { text, position, depth, role } (SillyTavern Summarize settings)
+ * @param {(text: string, isUser: boolean, depth: number) => string} [p.regex] prompt-only regex scripts for history
  */
-export function buildPrompt({ oai, powerUser, char, history, userName, persona, wi, impersonate, continuing, model }) {
-    const ctx = { charName: char.name, userName, char, persona, model, lastMessage: history.at(-1)?.mes || '' };
+export function buildPrompt({ oai, powerUser, char, history, userName, persona, wi, impersonate, continuing, model, group, memory, regex }) {
+    const ctx = { charName: char.name, userName, char, persona, model, lastMessage: history.at(-1)?.mes || '', groupNames: group?.names };
+    if (group?.cards) {
+        // "Join character cards": every member's card fields together.
+        char = { ...char, description: group.cards.description, personality: group.cards.personality, scenario: group.cards.scenario, mes_example: group.cards.mesExamples };
+    }
     const prompts = Object.fromEntries((oai.prompts || []).map(p => [p.identifier, p]));
     const order = getOrder(oai);
     const fmt = (key, val) => {
@@ -203,6 +221,8 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
     const after = [];
     let examples = [];
     let seenHistory = false;
+    let mainSeen = false;
+    const inChat = [];
     const hasPersonaMarker = order.some(o => o.identifier === 'personaDescription');
 
     for (const { identifier, enabled } of order) {
@@ -214,6 +234,12 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
             continue;
         }
         const p = prompts[identifier] || {};
+        // Prompts set to "in chat" go into the history at a depth instead (SillyTavern's absolute position).
+        if (Number(p.injection_position) === 1 && !p.marker && identifier !== 'main') {
+            const c = substitute(p.content, ctx);
+            if (c && c.trim()) inChat.push({ depth: Number(p.injection_depth ?? 4), role: p.role || 'system', content: c.trim(), order: Number(p.injection_order ?? 100) });
+            continue;
+        }
         let content;
         if (identifier in markerContent) {
             content = markerContent[identifier];
@@ -223,6 +249,12 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         } else if (identifier === 'main') {
             const orig = substitute(p.content, ctx);
             content = (preferChar && charSystem) ? substitute(charSystem, { ...ctx, original: orig }) : orig;
+            // The summary goes right before or after the main prompt, like SillyTavern's Summarize.
+            if (memory?.text && Number(memory.position) === 2) target.push({ role: roleName(Number(memory.role)), content: memory.text });
+            if (content && content.trim()) target.push({ role: p.role || 'system', content: content.trim() });
+            if (memory?.text && Number(memory.position ?? 0) === 0) target.push({ role: roleName(Number(memory.role)), content: memory.text });
+            mainSeen = true;
+            continue;
         } else if (identifier === 'jailbreak') {
             const orig = substitute(p.content, ctx);
             content = (preferCharJb && charPost) ? substitute(charPost, { ...ctx, original: orig }) : orig;
@@ -243,18 +275,43 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         exampleMsgs.push(...block);
     }
 
-    const historyMsgs = history.filter(m => !m.is_system).map(m => {
-        const out = { role: m.is_user ? 'user' : 'assistant', content: substitute(m.mes, ctx) };
+    // Summary with no main prompt to sit next to: put it first.
+    if (memory?.text && !mainSeen && [0, 2].includes(Number(memory.position ?? 0))) {
+        before.unshift({ role: roleName(Number(memory.role)), content: memory.text });
+    }
+
+    // Names in the text: SillyTavern's "Character names behavior" (default: only in group chats).
+    const namesMode = Number(oai.names_behavior ?? 0);
+    const usable = history.filter(m => !m.is_system);
+    const historyMsgs = usable.map((m, idx) => {
+        let text = m.mes;
+        const depth = usable.length - idx - (continuing ? 2 : 1);
+        if (regex) text = regex(text, !!m.is_user, depth);
+        text = substitute(text, ctx);
+        if (namesMode === 2 || (namesMode === 0 && !m.is_user && (group || m.force_avatar) && m.name)) {
+            if (text && m.name) text = `${m.name}: ${text}`;
+        }
+        const out = { role: m.is_user ? 'user' : 'assistant', content: text };
         const imgs = (m.extra?.media || []).filter(x => x?.type === 'image' && x.url);
         if (imgs.length) out.images = imgs.map(x => x.url);
         return out;
     });
 
-    // Depth injections: character depth prompt + world info at depth.
+    // Depth injections: character depth prompt(s) + world info at depth + summary "in chat".
     const inject = [];
-    const dp = char.data?.extensions?.depth_prompt;
-    if (dp?.prompt) inject.push({ depth: Number(dp.depth ?? 4), role: dp.role || 'system', content: substitute(dp.prompt, ctx) });
+    const depthPrompts = group?.depthPrompts || [char.data?.extensions?.depth_prompt];
+    for (const dp of depthPrompts) {
+        if (dp?.prompt) inject.push({ depth: Number(dp.depth ?? 4), role: dp.role || 'system', content: substitute(dp.prompt, { ...ctx, charName: dp.charName || ctx.charName }) });
+    }
     for (const e of wi?.depth || []) inject.push(e);
+    for (const e of inChat.sort((a, b) => a.order - b.order)) inject.push(e);
+    if (memory?.text && Number(memory.position) === 1) inject.push({ depth: Number(memory.depth ?? 2), role: roleName(Number(memory.role)), content: memory.text });
+
+    const startPrompt = group ? (oai.new_group_chat_prompt ?? '[Start a new group chat. Group members: {{group}}]') : oai.new_chat_prompt;
+    const startMsg = { role: 'system', content: substitute(startPrompt || '[Start a new Chat]', ctx) };
+    // Group chats: remind the model who speaks now, right after the history.
+    const nudge = group && !impersonate
+        ? substitute(oai.group_nudge_prompt ?? '[Write the next reply only as {{char}}.]', ctx) : '';
 
     const tail = [];
     if (impersonate) tail.push({ role: 'system', content: substitute(oai.impersonation_prompt || '', ctx) });
@@ -267,7 +324,7 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
     // Fit into the context budget: drop oldest history (then examples) first.
     const budget = Math.max(512, (Number(oai.openai_max_context) || 8192) - (Number(oai.openai_max_tokens) || 300));
     const fixed = [...before, ...after, ...tail, ...inject].reduce((n, m) => n + estimateTokens(m.content), 0)
-        + estimateTokens(oai.new_chat_prompt);
+        + estimateTokens(startMsg.content) + estimateTokens(nudge);
     let room = budget - fixed;
     const keptHistory = [];
     for (let i = historyMsgs.length - 1; i >= 0; i--) {
@@ -295,13 +352,14 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
     const messages = [
         ...before,
         ...keptExamples,
-        { role: 'system', content: oai.new_chat_prompt || '[Start a new Chat]' },
+        startMsg,
         ...keptHistory,
+        ...(nudge ? [{ role: 'system', content: nudge }] : []),
         ...after,
         ...tail,
     ].filter(m => (m.content && m.content.trim()) || m.images?.length);
 
-    return { messages: oai.squash_system_messages ? squash(messages) : messages, stats };
+    return { messages: oai.squash_system_messages ? squash(messages) : messages, stats, startContent: startMsg.content };
 }
 
 function squash(messages) {

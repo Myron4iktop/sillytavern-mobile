@@ -36,7 +36,19 @@ class ServerService : Service() {
         @Volatile var failed = false
         private val logLines = ArrayDeque<String>()
         @Volatile private var process: Process? = null
+        @Volatile private var stoppingProcess: Process? = null
         @Volatile private var starting = false
+
+        /** After ACTION_STOP: waits until the server process has really exited (files closed). */
+        fun waitStopped(timeoutMs: Long = 10_000): Boolean {
+            val until = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < until) {
+                val p = stoppingProcess ?: process
+                if (p == null || !p.isAlive) return true
+                Thread.sleep(150)
+            }
+            return false
+        }
 
         fun log(line: String) {
             Log.i("STServer", line)
@@ -261,6 +273,7 @@ class ServerService : Service() {
 
     private fun stopServer() {
         stopping = true
+        stoppingProcess = process
         process?.destroy()
         process = null
         ready = false

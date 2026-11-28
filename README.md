@@ -13,6 +13,12 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 
 ## What's in the mobile view
 - Characters: grid or list view, sort by recent or A–Z, search, sharp thumbnails, card import (PNG, JSON, YAML, CHARX, BYAF)
+- Create (next to Import): new characters, groups, lorebooks (entries with keywords, position, depth, chance), presets with their prompt list (reorder, add, in-chat prompts) and a Save preset button, regex scripts, personas
+- Group chats: create and edit groups, mute members, reply order (natural, in order, take turns, you choose), "Choose who replies", one card or all members' cards
+- Regex scripts: SillyTavern's Regex extension (global, preset and character scripts, display-only and prompt-only, depth limits, try-it box); scripts that come with a card or preset run only after you allow them
+- Character pictures (off until turned on): emotion images picked per reply (by the model or from words), character backgrounds per chat, and RisuAI-style `{{img::name}}` / `{{bg::name}}` pictures in messages; uses SillyTavern's sprite folders, so CHARX and RisuAI cards bring theirs
+- Memory summary (off until turned on; offered when a chat outgrows the context): older messages are summarised and sent instead, stored like SillyTavern's Summarize so the full UI uses it too
+- Backup: one .zip of all your data (same layout as SillyTavern's own backup), restore it in the app, and undo the last restore
 - Picture attachments for models that can see images (shrunk before sending; tap to view full screen)
 - Interactive messages: buttons, sliders, text and password fields, checkboxes, dropdowns and text fields in replies work; changes wait for a ✅ and are saved into the message, with a [Chose: …] line added to your next message. Optional sandboxed apps (```html blocks with scripts; no network or app access) and editable prompt guides
 - Gibberish guard: stops a reply as soon as it turns into multilingual "token soup", keeps the good part and offers to try again
@@ -26,7 +32,7 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 - Connection: OpenRouter or any OpenAI-compatible API (base URL + key + model); per-model OpenRouter provider choice and a filter for compressed versions
 - Advanced: more samplers, the preset's prompt list, utility prompts (impersonation, continue, empty message, formats), custom API body/headers, server log
 
-Character lorebooks and global world info are applied with basic keyword matching in the mobile view.
+Lorebooks are applied with basic keyword matching in the mobile view.
 For exact SillyTavern behaviour (recursion, budgets, timed effects) use the full UI.
 
 ## How it works

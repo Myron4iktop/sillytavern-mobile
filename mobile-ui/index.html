@@ -38,12 +38,18 @@
         <div id="char-grid" class="char-grid"></div>
         <div id="char-empty" class="empty" hidden>
             <p class="empty-title">No characters yet</p>
-            <p>Import a character card (PNG or JSON) to get started.</p>
+            <p>Import a character card (PNG or JSON), or tap Create to make one.</p>
         </div>
-        <button class="fab" id="btn-import" aria-label="Import character">
-            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-            <span>Import</span>
-        </button>
+        <div class="fab-row">
+            <button class="fab alt" id="btn-create" aria-label="Create or edit characters, groups, lorebooks and presets">
+                <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></svg>
+                <span>Create</span>
+            </button>
+            <button class="fab" id="btn-import" aria-label="Import character">
+                <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                <span>Import</span>
+            </button>
+        </div>
         <input type="file" id="import-input" accept=".png,.json,.yaml,.yml,.charx,.byaf,image/png,application/json" multiple hidden>
     </section>
 

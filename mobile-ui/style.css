@@ -309,3 +309,75 @@ input.np { background: var(--bg); border: 1px solid var(--line); border-radius: 
 .hf-file.best { border-color: var(--lantern); }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 pre.log { max-height: 260px; overflow: auto; font-size: 11px; background: var(--bg); padding: 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-all; }
+
+/* Create + Import buttons */
+.fab-row { position: fixed; right: 18px; bottom: calc(20px + var(--safe-bottom)); display: flex; gap: 10px; }
+.fab-row .fab { position: static; }
+.fab.alt { background: var(--raised); color: var(--text); border: 1px solid var(--line); }
+
+/* Group cards: up to four member pictures */
+.group-card .faces { display: grid; aspect-ratio: 2 / 3; background: var(--raised); gap: 2px; }
+.group-card .faces.n2 { grid-template-columns: 1fr 1fr; }
+.group-card .faces.n3, .group-card .faces.n4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.group-card .faces.n3 img:first-child { grid-row: span 2; }
+.group-card .faces img { width: 100%; height: 100%; aspect-ratio: auto; min-height: 0; object-fit: cover; }
+.char-grid.list .group-card .faces { width: 52px; height: 52px; aspect-ratio: auto; border-radius: 50%; overflow: hidden; flex-shrink: 0; }
+.char-grid.list .group-card .faces img { width: 100%; height: 100%; border-radius: 0; }
+
+/* Character pictures */
+.sprite { position: relative; margin: 2px 0 10px; text-align: center; }
+.sprite img { max-width: 100%; max-height: 34vh; border-radius: 14px; object-fit: contain; cursor: zoom-in; }
+.sprite-label { position: absolute; left: 50%; transform: translateX(-50%); bottom: 6px; font-size: 11.5px; color: var(--muted); background: rgba(20, 18, 28, .75); padding: 2px 8px; border-radius: 10px; }
+.msg-body img.asset, .msg-body video.asset { display: block; max-width: 100%; max-height: 50vh; border-radius: 12px; margin: 6px 0; }
+.msg-body audio.asset { width: 100%; margin: 6px 0; }
+.messages.has-bg { background: linear-gradient(rgba(28, 26, 38, .7), rgba(28, 26, 38, .82)), var(--chat-bg) center / cover no-repeat; background-attachment: local, local; }
+.bg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.bg-tile { border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 0; overflow: hidden; text-align: left; }
+.bg-tile img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; display: block; }
+.bg-tile span { display: block; padding: 6px 9px; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub-settings { border-left: 2px solid var(--line); padding-left: 12px; margin: 2px 0 8px; }
+
+/* Context note with the memory question */
+.ctx-note { flex-wrap: wrap; }
+.ctx-note > span:first-child { flex: 1 1 100%; }
+.ctx-note .ctx-q { flex: 1 1 100%; color: var(--text); }
+.ctx-note .btn-row { flex: 1 1 100%; margin-top: 2px; }
+.ctx-note.memo-busy { border-style: solid; }
+
+/* Regex permission banner */
+.regex-banner { margin: 0 18px 14px; padding: 10px 12px; border: 1px solid var(--lantern); border-radius: 12px; background: rgba(233, 180, 90, .08); font-size: 13.5px; color: var(--text); }
+.regex-banner .btn-row { margin-top: 8px; }
+
+/* Create & edit */
+.hub-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
+.hub-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); text-align: left; min-height: 104px; }
+.hub-tile svg { color: var(--lantern); }
+.hub-tile b { font-weight: 600; }
+.hub-tile span { color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+.list-item .li-side { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
+.list-item.off .li-main b { color: var(--faint); text-decoration: line-through; }
+.mini-btns { display: flex; gap: 2px; flex-shrink: 0; }
+.mini-btns .icon-btn { width: 36px; height: 36px; }
+.mini-btns .icon-btn svg { width: 19px; height: 19px; }
+.mini-btns .icon-btn:disabled { opacity: .3; }
+.chipset { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 14px; }
+.chipset label { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 20px; padding: 6px 11px; font-size: 13.5px; }
+.chipset label:has(input:checked) { border-color: var(--lantern); color: var(--text); background: rgba(233, 180, 90, .1); }
+.chipset input { accent-color: var(--lantern); margin: 0; width: 18px; height: 18px; padding: 0; flex: none; }
+.status-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: #7fd08e; }
+.status-dot.constant { background: #6aa6ff; }
+.status-dot.off { background: var(--faint); }
+.test-out { white-space: pre-wrap; background: var(--bg); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; min-height: 2.6em; overflow-wrap: anywhere; }
+.sprite-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.sprite-tile { position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg); }
+.sprite-tile img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; display: block; }
+.sprite-tile span { display: block; font-size: 12px; text-align: center; padding: 4px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sprite-tile .icon-btn { position: absolute; top: 2px; right: 2px; width: 32px; height: 32px; background: rgba(20, 18, 28, .75); }
+.sprite-tile .icon-btn svg { width: 16px; height: 16px; }
+.member-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.member-row img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
+.member-row .li-main { flex: 1; min-width: 0; }
+.member-row .li-main b { display: block; }
+.member-row .li-main span { color: var(--muted); font-size: 12.5px; }
+.member-row.muted img { opacity: .45; }
+.list-item > input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--lantern); flex-shrink: 0; margin: 0; }

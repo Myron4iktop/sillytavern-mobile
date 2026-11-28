@@ -29,6 +29,10 @@ J=/tmp/cj
 TOKEN=$(curl -s $AUTH -c $J -b $J http://127.0.0.1:18000/csrf-token | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
 code=$(curl -s $AUTH -o /dev/null -w '%{http_code}' -b $J http://127.0.0.1:18000/mobile/)
 echo "mobile UI HTTP $code"; [ "$code" = 200 ] || fail "mobile UI not served"
+for f in app.js api.js prompt.js regex.js groups.js memory.js visuals.js creator.js; do
+  code=$(curl -s $AUTH -o /dev/null -w '%{http_code}' -b $J http://127.0.0.1:18000/mobile/$f)
+  [ "$code" = 200 ] || fail "mobile/$f not served ($code)"
+done
 code=$(curl -s $AUTH -o /dev/null -w '%{http_code}' -b $J http://127.0.0.1:18000/lib.js)
 echo "lib.js HTTP $code"; [ "$code" = 200 ] || fail "lib.js not served"
 

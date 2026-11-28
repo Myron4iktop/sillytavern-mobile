@@ -1,10 +1,15 @@
 import { DOMPurify, showdown } from '/lib.js';
 import * as api from './api.js';
-import { buildPrompt, activateWorldInfo, substitute } from './prompt.js';
+import { buildPrompt, activateWorldInfo, substitute, estimateTokens } from './prompt.js';
 import { buildTree, layoutTree, pathMessages, groupAlternatives } from './tree.js';
 import { EXAMPLES } from './examples.js';
 import { SoupWatch } from './soup.js';
 import { wireControls, writeStateToSource, mountApps, writeAppState, compactHtml, hasApps } from './interactive.js';
+import { PLACEMENT, applyRegex } from './regex.js';
+import * as G from './groups.js';
+import * as MEM from './memory.js';
+import * as VIS from './visuals.js';
+import { initCreator } from './creator.js';
 
 export const GUIDE_HTML = `<interactive_html>
 You may put interactive HTML into replies when it fits the scene: menus, shops, phone or terminal screens, character sheets, choices, control panels.
@@ -44,6 +49,8 @@ const el = (tag, props = {}, ...kids) => {
     for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) n.append(kid);
     return n;
 };
+/** parent.append, skipping null/false (DOM append would insert the text "null"). */
+const add = (parent, ...kids) => parent.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
 const icon = (d) => {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     s.setAttribute('viewBox', '0 0 24 24');
@@ -68,6 +75,17 @@ const ICONS = {
     swords: '<path d="M4 4l9 9M4 4h4M4 4v4M20 4l-9 9M20 4h-4M20 4v4M9 15l-3 3M15 15l3 3M6 21l-2-2M18 21l2-2"/>',
     tree: '<circle cx="12" cy="4" r="2"/><circle cx="6" cy="13" r="2"/><circle cx="18" cy="13" r="2"/><circle cx="18" cy="21" r="1.6"/><path d="M12 6v3M12 9l-6 2M12 9l6 2M18 15v4"/>',
     branch: '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/>',
+    memory: '<path d="M6 4h12v16H6z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+    book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/>',
+    sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+    regex: '<path d="M8 4c-3 3-3 13 0 16M16 4c3 3 3 13 0 16"/><path d="M12 8v8M9 10l6 4M15 10l-6 4"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    upload: '<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>',
+    up: '<path d="M6 15l6-6 6 6"/>',
+    down: '<path d="M6 9l6 6 6-6"/>',
+    mute: '<path d="M11 5L6 9H3v6h3l5 4V5Z"/><path d="M22 9l-6 6M16 9l6 6"/>',
+    sound: '<path d="M11 5L6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
 };
 
 // ------------------------------------------------------------------------
@@ -88,6 +106,11 @@ const S = {
     personaFiles: [],
     pending: [],       // pictures waiting to be sent: { file, url }
     modelInfo: new Map(), // `${source}|${url}` -> Map(id -> model)
+    groups: [],
+    group: null,       // the open group chat, or null for a one-on-one chat
+    members: [],       // full character objects of the open group's members
+    assets: new Map(), // avatar -> loaded pictures (visuals.js)
+    bg: null,          // chat background picture set by a message
 };
 
 const oai = () => (S.settings.oai_settings ??= {});
@@ -107,6 +130,17 @@ const ui = () => {
     u.combatText ??= GUIDE_COMBAT;
     u.soupGuard ??= true;
     u.soupRetry ??= false;
+    // Character pictures (emotion images, backgrounds, pictures in messages): off until turned on.
+    u.visuals ??= {};
+    u.visuals.on ??= false;
+    u.visuals.expressions ??= true;
+    u.visuals.method ??= 'model';
+    u.visuals.allReplies ??= false;
+    u.visuals.backgrounds ??= true;
+    u.visuals.assetTags ??= true;
+    // Memory summary: off until you turn it on (offered when the chat outgrows the context).
+    u.memoryOn ??= false;
+    u.regexDismissed ??= [];
     return u;
 };
 const pu = () => (S.settings.power_user ??= {});
@@ -219,6 +253,77 @@ function currentPersona() {
 }
 
 // ------------------------------------------------------------------------
+// Group chats and the "who is this message from" helpers
+// ------------------------------------------------------------------------
+const isGroup = () => !!S.group;
+const groupNames = () => (isGroup() ? S.members.map(c => c.name).join(', ') : '');
+const chatTitle = () => (isGroup() ? S.group.name : S.char.name);
+
+/** The character who wrote a message (in a group, one of the members). */
+function authorOf(m) {
+    if (!isGroup()) return S.char;
+    return S.members.find(c => c.avatar === m.original_avatar) || S.members.find(c => c.name === m.name) || S.members[0] || S.char;
+}
+
+function enabledMembers() {
+    const off = S.group?.disabled_members || [];
+    return S.members.filter(c => !off.includes(c.avatar));
+}
+
+async function loadChatFile(name) {
+    return isGroup() ? api.getGroupChat(name) : api.getChat(S.char, name);
+}
+
+/** Point the character (or group) at a chat file so both interfaces open it next time. */
+async function setCurrentChat(name) {
+    if (isGroup()) {
+        if (!S.group.chats.includes(name)) S.group.chats.push(name);
+        S.group.chat_id = name;
+        await api.saveGroup(S.group);
+    } else {
+        await api.setCharacterChat(S.char.avatar, name);
+        S.char.chat = name;
+    }
+}
+
+// ------------------------------------------------------------------------
+// Regex scripts (SillyTavern's Regex extension)
+// ------------------------------------------------------------------------
+function presetRegex() {
+    const list = oai().extensions?.regex_scripts;
+    return Array.isArray(list) ? list : [];
+}
+
+function regexScripts(char = S.char) {
+    const ext = S.settings.extension_settings || {};
+    const out = Array.isArray(ext.regex) ? [...ext.regex] : [];
+    const preset = oai().preset_settings_openai;
+    if (preset && ext.preset_allowed_regex?.openai?.includes(preset)) out.push(...presetRegex());
+    const own = char?.data?.extensions?.regex_scripts;
+    if (char && Array.isArray(own) && ext.character_allowed_regex?.includes(char.avatar)) out.push(...own);
+    return out;
+}
+
+function macroCtx(char = S.char) {
+    return { charName: char?.name || '', userName: currentPersona().name, char, groupNames: groupNames() };
+}
+
+/** Runs the matching regex scripts on text (see regex.js for when each kind applies). */
+function rx(text, placement, opts = {}, char = S.char) {
+    const scripts = regexScripts(char);
+    if (!scripts.length || !text) return text;
+    const ctx = macroCtx(char);
+    return applyRegex(text, placement, scripts, { ...opts, sub: (s, o) => substitute(s, ctx, o?.escape) });
+}
+
+/** Depth of message i counted from the end, like SillyTavern (system messages don't count). */
+function depthOf(i) {
+    let d = 0;
+    for (let k = S.messages.length - 1; k > i; k--) if (!S.messages[k].is_system) d++;
+    return d;
+}
+
+// ------------------------------------------------------------------------
 // Routing (hash based, so Android back works naturally)
 // ------------------------------------------------------------------------
 function show(screen) {
@@ -230,7 +335,7 @@ async function route() {
     closeSheet(true);
     if (h.startsWith('#/tree/')) {
         const avatar = decodeURIComponent(h.slice(7));
-        if (!S.char || S.char.avatar !== avatar) {
+        if (isGroup() || !S.char || S.char.avatar !== avatar) {
             const ok = await openCharacter(avatar);
             if (!ok) { location.replace('#/'); return; }
         }
@@ -238,10 +343,12 @@ async function route() {
         openTree();
         return;
     }
-    if (h.startsWith('#/chat/')) {
-        const avatar = decodeURIComponent(h.slice(7));
-        if (!S.char || S.char.avatar !== avatar) {
-            const ok = await openCharacter(avatar);
+    if (h.startsWith('#/chat/') || h.startsWith('#/group/')) {
+        const groupId = h.startsWith('#/group/') ? decodeURIComponent(h.slice(8)) : null;
+        const avatar = groupId ? null : decodeURIComponent(h.slice(7));
+        const same = groupId ? S.group?.id === groupId : (!isGroup() && S.char?.avatar === avatar);
+        if (!same) {
+            const ok = groupId ? await openGroup(groupId) : await openCharacter(avatar);
             if (!ok) { location.replace('#/'); return; }
         }
         show('screen-chat');
@@ -264,7 +371,7 @@ async function route() {
 window.stmBack = () => {
     if (!$('#lightbox').hidden) { $('#lightbox').hidden = true; return true; }
     if (!$('#sheet').hidden) { closeSheet(); return true; }
-    if (location.hash.startsWith('#/chat/') || location.hash.startsWith('#/tree/')) { history.back(); return true; }
+    if (/^#\/(chat|tree|group)\//.test(location.hash)) { history.back(); return true; }
     return false;
 };
 
@@ -277,8 +384,11 @@ function renderChars() {
     grid.textContent = '';
     const u = ui();
     const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-    const list = S.chars
-        .filter(c => !q || c.name.toLowerCase().includes(q) || (c.tags || []).join(' ').toLowerCase().includes(q))
+    const memberNames = (g) => (g.members || []).map(a => S.chars.find(c => c.avatar === a)?.name).filter(Boolean);
+    const groups = S.groups.map(g => ({ ...g, isGroup: true, names: memberNames(g) }));
+    const list = [...S.chars, ...groups]
+        .filter(c => !q || c.name.toLowerCase().includes(q) || (c.tags || []).join(' ').toLowerCase().includes(q)
+            || (c.isGroup && c.names.join(' ').toLowerCase().includes(q)))
         .sort(u.charSort === 'name' ? byName : (a, b) => (Number(b.date_last_chat) || 0) - (Number(a.date_last_chat) || 0) || byName(a, b));
     grid.classList.toggle('list', u.charView === 'list');
     $('#btn-view').setAttribute('aria-label', u.charView === 'list' ? 'Switch to grid view' : 'Switch to list view');
@@ -286,10 +396,19 @@ function renderChars() {
     $('#btn-view .i-grid').style.display = u.charView === 'list' ? 'block' : 'none';
     $('#sort-recent').classList.toggle('on', u.charSort !== 'name');
     $('#sort-name').classList.toggle('on', u.charSort === 'name');
-    $('#char-count').textContent = q ? `${list.length} of ${S.chars.length}` : `${S.chars.length} character${S.chars.length === 1 ? '' : 's'}`;
-    $('#char-empty').hidden = S.chars.length > 0;
+    const total = S.chars.length + S.groups.length;
+    const countText = `${S.chars.length} character${S.chars.length === 1 ? '' : 's'}${S.groups.length ? ` · ${S.groups.length} group${S.groups.length === 1 ? '' : 's'}` : ''}`;
+    $('#char-count').textContent = q ? `${list.length} of ${total}` : countText;
+    $('#char-empty').hidden = total > 0;
     $('#conn-banner').hidden = isConnected();
     for (const c of list) {
+        if (c.isGroup) {
+            const faces = (c.members || []).slice(0, 4);
+            grid.append(el('button', { class: 'char-card group-card', onclick: () => { location.hash = '#/group/' + encodeURIComponent(c.id); } },
+                el('div', { class: `faces n${Math.max(1, faces.length)}` }, ...faces.map(a => el('img', { src: api.avatarThumb(a), alt: '', loading: 'lazy' }))),
+                el('div', { class: 'cap' }, el('b', {}, c.name), el('span', {}, `Group · ${c.names.join(', ')}`), el('span', { class: 'when' }, lastChatLabel(c)))));
+            continue;
+        }
         const blurb = (c.creator_notes || c.data?.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 90);
         grid.append(el('button', { class: 'char-card', onclick: () => { location.hash = '#/chat/' + encodeURIComponent(c.avatar); } },
             el('img', { src: api.avatarThumb(c.avatar), alt: '', loading: 'lazy' }),
@@ -308,7 +427,7 @@ function lastChatLabel(c) {
 }
 
 async function refreshChars() {
-    S.chars = await api.listCharacters();
+    [S.chars, S.groups] = await Promise.all([api.listCharacters(), api.listGroups().catch(() => [])]);
     renderChars();
 }
 
@@ -341,11 +460,20 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xx
     const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
 }));
 
-function greetingMessage(char) {
-    const ctx = { charName: char.name, userName: currentPersona().name, char };
+function greetingMessage(char, { random = false } = {}) {
+    const ctx = { ...macroCtx(char), charName: char.name, char };
     const greetings = [char.first_mes, ...(char.data?.alternate_greetings || [])].filter(g => g && g.trim());
     if (!greetings.length) return null;
-    const swipes = greetings.map(g => substitute(g, ctx));
+    // Like SillyTavern, greetings pass through the "character replies" regex scripts.
+    const swipes = greetings.map(g => rx(substitute(g, ctx), PLACEMENT.AI_OUTPUT, {}, char));
+    if (random) {
+        // Group chats start with one greeting per member, picked at random (as in SillyTavern).
+        const pick = swipes[Math.floor(Math.random() * swipes.length)];
+        return {
+            name: char.name, is_user: false, is_system: false, send_date: nowIso(), mes: pick,
+            original_avatar: char.avatar, force_avatar: api.avatarThumb(char.avatar), extra: {},
+        };
+    }
     return {
         name: char.name, is_user: false, is_system: false, send_date: nowIso(),
         mes: swipes[0], extra: {}, swipe_id: 0, swipes,
@@ -353,11 +481,18 @@ function greetingMessage(char) {
     };
 }
 
-async function openCharacter(avatar) {
+function resetChatState() {
     S.ctxNote = null;
+    S.bg = null;
+}
+
+async function openCharacter(avatar) {
+    resetChatState();
     try {
         const char = await api.getCharacter(avatar);
         if (!char?.name) throw new Error('Character not found');
+        S.group = null;
+        S.members = [];
         S.char = char;
         let file = char.chat;
         let msgs = file ? await api.getChat(char, file) : [];
@@ -367,6 +502,7 @@ async function openCharacter(avatar) {
             S.chatFile = file.replace(/\.jsonl$/, '');
             ({ header: S.header, messages: S.messages } = splitChat(msgs));
         }
+        await loadVisuals();
         renderChatHeader();
         renderMessages();
         return true;
@@ -376,30 +512,66 @@ async function openCharacter(avatar) {
     }
 }
 
-async function startNewChat(render = true) {
-    S.ctxNote = null;
-    const char = S.char;
-    S.chatFile = `${char.name} - ${chatTimestamp()}`;
-    S.header = {
+async function openGroup(id) {
+    resetChatState();
+    try {
+        S.groups = await api.listGroups();
+        const g = S.groups.find(x => x.id === id);
+        if (!g) throw new Error('Group not found');
+        g.chats ??= [];
+        g.disabled_members ??= [];
+        const members = (await Promise.all((g.members || []).map(a => api.getCharacter(a).catch(() => null)))).filter(c => c?.name);
+        S.group = g;
+        S.members = members;
+        S.char = members[0] || { name: g.name, avatar: '', data: {} };
+        const file = g.chat_id;
+        const msgs = file ? await api.getGroupChat(file) : [];
+        const { header, messages } = splitChat(msgs);
+        if (!file || (!messages.length && !header.chat_metadata?.tainted)) {
+            await startNewChat(false, { name: file || null, header: msgs.length ? header : null });
+        } else {
+            S.chatFile = file;
+            S.header = header;
+            S.messages = messages;
+        }
+        await loadVisuals();
+        renderChatHeader();
+        renderMessages();
+        return true;
+    } catch (e) {
+        toast('Could not open group: ' + e.message, 4000);
+        return false;
+    }
+}
+
+async function startNewChat(render = true, reuse = {}) {
+    resetChatState();
+    S.header = reuse.header || {
         user_name: 'unused', character_name: 'unused', create_date: chatTimestamp(),
         chat_metadata: { integrity: uuid() },
     };
-    const g = greetingMessage(char);
-    S.messages = g ? [g] : [];
+    S.header.chat_metadata ??= {};
+    S.header.chat_metadata.integrity ??= uuid();
+    if (isGroup()) {
+        S.chatFile = reuse.name || chatTimestamp();
+        S.messages = S.members.map(c => greetingMessage(c, { random: true })).filter(Boolean);
+    } else {
+        S.chatFile = `${S.char.name} - ${chatTimestamp()}`;
+        const g = greetingMessage(S.char);
+        S.messages = g ? [g] : [];
+    }
     await saveChatNow();
-    await api.setCharacterChat(char.avatar, S.chatFile);
-    char.chat = S.chatFile;
+    await setCurrentChat(S.chatFile);
     if (render) { renderChatHeader(); renderMessages(); }
 }
 
 async function switchChat(fileName) {
-    S.ctxNote = null;
+    resetChatState();
     const name = fileName.replace(/\.jsonl$/, '');
-    const msgs = await api.getChat(S.char, name);
+    const msgs = await loadChatFile(name);
     S.chatFile = name;
     ({ header: S.header, messages: S.messages } = splitChat(msgs));
-    await api.setCharacterChat(S.char.avatar, name);
-    S.char.chat = name;
+    await setCurrentChat(name);
     renderChatHeader();
     renderMessages();
 }
@@ -419,12 +591,19 @@ function saveChatSoon() {
 
 async function saveChatNow(force = false) {
     clearTimeout(saveTimer);
-    if (!S.char || !S.chatFile) return;
+    if ((!S.char && !S.group) || !S.chatFile) return;
     try {
-        await api.saveChat(S.char, S.chatFile, S.header, S.messages, force);
-        S.char.date_last_chat = Date.now();
-        const listed = S.chars.find(c => c.avatar === S.char.avatar);
-        if (listed) listed.date_last_chat = Date.now();
+        if (isGroup()) {
+            await api.saveGroupChat(S.chatFile, S.header, S.messages, force);
+            S.group.date_last_chat = Date.now();
+            const listed = S.groups.find(g => g.id === S.group.id);
+            if (listed) listed.date_last_chat = Date.now();
+        } else {
+            await api.saveChat(S.char, S.chatFile, S.header, S.messages, force);
+            S.char.date_last_chat = Date.now();
+            const listed = S.chars.find(c => c.avatar === S.char.avatar);
+            if (listed) listed.date_last_chat = Date.now();
+        }
     } catch (e) {
         if (e.integrity) {
             openSheet(el('div', {},
@@ -455,10 +634,46 @@ function renderText(text) {
     return DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'script', 'iframe', 'form'], FORBID_ATTR: ['formaction', 'autofocus'], ADD_TAGS: ['q'] });
 }
 
+/** A message's text as shown: display-only regex scripts, then pictures named in it. */
+function messageHtml(m, i) {
+    const author = m.is_user ? S.char : authorOf(m);
+    let text = rx(m.mes, m.is_user ? PLACEMENT.USER_INPUT : PLACEMENT.AI_OUTPUT, { isMarkdown: true, depth: depthOf(i) }, author);
+    const v = ui().visuals;
+    if (v.on && v.assetTags) {
+        const r = VIS.renderAssetTags(text, S.assets.get((author || (isGroup() ? S.members[0] : S.char))?.avatar));
+        text = r.text;
+        if (r.background) S.bg = r.background;
+    }
+    return renderText(text);
+}
+
 function renderChatHeader() {
+    if (isGroup()) {
+        const pic = S.group.avatar_url && !/default|img\/ai4/i.test(S.group.avatar_url) ? S.group.avatar_url : api.avatarThumb(S.members[0]?.avatar || '');
+        $('#chat-avatar').src = pic;
+        $('#chat-name').textContent = S.group.name;
+        const muted = (S.group.disabled_members || []).length;
+        $('#chat-sub').textContent = `${S.members.length} members${muted ? ` (${muted} muted)` : ''} · ${modelLabel()}`;
+        return;
+    }
     $('#chat-avatar').src = api.avatarThumb(S.char.avatar);
     $('#chat-name').textContent = S.char.name;
     $('#chat-sub').textContent = `${modelLabel()} · ${currentPersona().name}${S.settings && ui().combatOn && ui().interactive ? ' · ⚔️ combat HUD' : ''}`;
+}
+
+/** Chat background: a picture a message asked for, the chat's locked background, or the character's own. */
+function applyBackground() {
+    const box = $('#messages');
+    const v = ui().visuals;
+    let url = null;
+    if (v.on && v.backgrounds) {
+        const locked = S.header?.chat_metadata?.custom_background;
+        const m = typeof locked === 'string' && locked.match(/url\(["']?(.+?)["']?\)/);
+        const own = S.assets.get((isGroup() ? S.members[0] : S.char)?.avatar)?.backgrounds?.[0]?.path;
+        url = S.bg || (m ? m[1] : null) || own || null;
+    }
+    box.classList.toggle('has-bg', !!url);
+    box.style.setProperty('--chat-bg', url ? `url("${String(url).replace(/"/g, '%22')}")` : 'none');
 }
 
 function lastCharIndex() {
@@ -474,32 +689,66 @@ function renderMessages() {
     const box = $('#messages');
     disposeApps(box);
     box.textContent = '';
+    S.bg = null;
+    const banner = regexBanner();
+    if (banner) box.append(banner);
     S.messages.forEach((m, i) => box.append(messageNode(m, i)));
+    applyBackground();
     showCtxNote();
     scrollToEnd();
+}
+
+/** Characters (and presets) can bring regex scripts; like SillyTavern, they only run once you allow them. */
+function regexBanner() {
+    const ext = (S.settings.extension_settings ??= {});
+    const u = ui();
+    const chars = isGroup() ? S.members : [S.char];
+    const waiting = chars.filter(c => {
+        const list = c?.data?.extensions?.regex_scripts;
+        return Array.isArray(list) && list.length && !ext.character_allowed_regex?.includes(c.avatar) && !u.regexDismissed.includes(c.avatar);
+    });
+    if (!waiting.length) return null;
+    const n = waiting.reduce((k, c) => k + c.data.extensions.regex_scripts.length, 0);
+    const who = waiting.map(c => c.name).join(', ');
+    const box = el('div', { class: 'regex-banner' },
+        el('span', {}, `${who} came with ${n} regex script${n === 1 ? '' : 's'}. They can change how messages look or what is sent to the model.`),
+        el('div', { class: 'btn-row' },
+            el('button', { class: 'btn small', onclick: () => creator.regexManager(waiting[0]) }, 'Look first'),
+            el('button', { class: 'btn small', onclick: () => { u.regexDismissed.push(...waiting.map(c => c.avatar)); persistSettings(); box.remove(); } }, 'Not now'),
+            el('button', {
+                class: 'btn small primary', onclick: () => {
+                    ext.character_allowed_regex = [...new Set([...(ext.character_allowed_regex || []), ...waiting.map(c => c.avatar)])];
+                    persistSettings(); renderMessages(); toast('Regex scripts allowed');
+                },
+            }, 'Allow')));
+    return box;
 }
 
 function rerenderMessage(i) {
     const node = document.querySelector(`.msg[data-i="${i}"]`);
     disposeApps(node);
     if (node) node.replaceWith(messageNode(S.messages[i], i));
+    applyBackground();
 }
 
 function messageNode(m, i) {
     if (m.is_system) return el('div', { class: 'msg sys', 'data-i': i });
     const isLast = i === S.messages.length - 1;
     const node = el('div', { class: `msg ${m.is_user ? 'user' : 'char'}`, 'data-i': i });
+    const author = m.is_user ? null : authorOf(m);
     const avatarSrc = m.is_user
         ? (m.force_avatar ? '/' + m.force_avatar.replace(/^\//, '') : api.personaThumb(S.settings.user_avatar))
-        : api.avatarThumb(S.char.avatar);
+        : api.avatarThumb(author?.avatar || S.char.avatar);
     const head = el('div', { class: 'msg-head' }, el('img', { src: avatarSrc, alt: '' }), el('b', {}, m.name));
     const body = el('div', { class: 'msg-body' });
     const wrap = el('div', { class: 'msg-wrap', style: m.is_user ? '' : 'width:100%' }, head);
+    const sprite = !m.is_user && spriteNode(m, i, author);
+    if (sprite) wrap.append(sprite);
     const reasoning = m.extra?.reasoning;
     if (!m.is_user && reasoning) {
         wrap.append(el('details', { class: 'thinking' }, el('summary', {}, 'Thinking'), el('div', {}, reasoning)));
     }
-    body.innerHTML = renderText(m.mes);
+    body.innerHTML = messageHtml(m, i);
     const imgs = (m.extra?.media || []).filter(x => x?.type === 'image' && x.url);
     if (imgs.length) {
         wrap.append(el('div', { class: 'msg-images' + (imgs.length > 1 ? ' multi' : '') },
@@ -575,25 +824,20 @@ function nearBottom() {
 // ------------------------------------------------------------------------
 async function loadWorldBooks() {
     const names = new Set(S.settings.world_info_settings?.world_info?.globalSelect || []);
-    const charBook = S.char.data?.extensions?.world;
-    if (charBook) names.add(charBook);
+    const chars = isGroup() ? enabledMembers() : [S.char];
+    const embedded = [];
+    for (const c of chars) {
+        const linked = c?.data?.extensions?.world;
+        if (linked) names.add(linked);
+        else if (c?.data?.character_book?.entries) embedded.push(c.data.character_book);
+    }
     const books = [];
     for (const n of names) {
         const b = await api.getWorld(n);
         if (b) books.push(b);
     }
-    if (S.char.data?.character_book?.entries && !charBook) {
-        // Embedded book that was never imported: convert the V2 card format on the fly.
-        const entries = {};
-        S.char.data.character_book.entries.forEach((e, idx) => {
-            entries[idx] = {
-                key: e.keys || [], keysecondary: e.secondary_keys || [], content: e.content, constant: !!e.constant,
-                selective: !!e.selective, order: e.insertion_order ?? 100, disable: e.enabled === false,
-                position: e.position === 'before_char' ? 0 : 1,
-            };
-        });
-        books.push({ entries });
-    }
+    // Embedded books that were never imported: convert the V2 card format on the fly.
+    for (const book of embedded) books.push(creator.bookFromCard(book));
     return books;
 }
 
@@ -647,15 +891,87 @@ function generationBody(messages, c = conn()) {
 /**
  * mode: 'normal' (new reply), 'swipe' (new version of last reply), 'regenerate' (replace current version),
  *       'continue' (extend last reply), 'impersonate' (write a user message into the input box)
+ * opts.speaker: in a group, the member who should reply (otherwise the group's reply order decides).
+ * opts.userInput: true when this follows a message you just sent (affects who replies in a group).
  */
 async function generate(mode = 'normal', opts = {}) {
     if (S.busy) return;
+    if (!isGroup()) return generateOne(mode, { ...opts, speaker: S.char });
+    if (!S.members.length) { toast('This group has no members. Add some in the group settings.'); return; }
+    if (mode === 'impersonate') {
+        const last = G.lastSpeaker(S.messages, S.members);
+        return generateOne(mode, { ...opts, speaker: S.members.find(c => c.avatar === last) || S.members[0] });
+    }
+    let speakers;
+    if (opts.speaker) speakers = [opts.speaker.avatar];
+    else if (mode !== 'normal') {
+        const last = G.lastSpeaker(S.messages, S.members);
+        if (!last) { toast('The member who wrote that reply is no longer in the group.'); return; }
+        speakers = [last];
+    } else {
+        const members = enabledMembers();
+        const lastMsg = S.messages.at(-1);
+        const strategy = Number(S.group.activation_strategy ?? G.STRATEGY.NATURAL);
+        const input = opts.userInput ? (lastMsg?.mes || '') : (lastMsg && !lastMsg.is_system ? lastMsg.mes : '');
+        if (strategy === G.STRATEGY.LIST) speakers = G.activateList(members);
+        else if (strategy === G.STRATEGY.POOLED) speakers = G.activatePooled(members, S.messages, !!opts.userInput);
+        else if (strategy === G.STRATEGY.MANUAL) speakers = opts.userInput || !members.length ? [] : [members[Math.floor(Math.random() * members.length)].avatar];
+        else speakers = G.activateNatural(members, input, lastMsg, !!S.group.allow_self_responses, !!opts.userInput);
+        if (!speakers.length) {
+            if (strategy === G.STRATEGY.MANUAL) toast('Pick who replies from the + menu');
+            else toast('Everyone in this group is muted. Unmute someone in the group settings.');
+            return;
+        }
+    }
+    S.groupStop = false;
+    let m = mode;
+    for (const av of speakers) {
+        if (S.groupStop) break;
+        const speaker = S.members.find(c => c.avatar === av);
+        if (!speaker) continue;
+        const ok = await generateOne(m, { ...opts, speaker });
+        if (ok === false) break;
+        m = 'normal';
+    }
+    S.groupStop = false;
+}
+
+/** Messages for the prompt, with the summary kept in step (see showCtxNote and memorySheet). */
+function promptFor({ ch, promptHistory, persona, wi, mode, useConn, memory }) {
+    // An on-device model only has the context it was started with.
+    const promptOai = useConn.local
+        ? { ...oai(), openai_max_context: Math.min(Number(oai().openai_max_context) || 8192, Number(localCfg().ctx) || 4096) }
+        : oai();
+    let group = null;
+    if (isGroup()) {
+        const sub = (t, c) => substitute(t, { ...macroCtx(c), charName: c.name, char: c });
+        const joinMode = Number(S.group.generation_mode || 0);
+        group = {
+            names: groupNames(),
+            cards: G.joinedCards(S.group, S.members, ch.avatar, sub),
+            // In "join" modes every member's character note is used, like SillyTavern.
+            depthPrompts: joinMode ? S.members.filter(c => joinMode === G.GEN_MODE.APPEND_DISABLED || !(S.group.disabled_members || []).includes(c.avatar) || c.avatar === ch.avatar)
+                .map(c => ({ ...(c.data?.extensions?.depth_prompt || {}), charName: c.name })) : null,
+        };
+    }
+    return buildPrompt({
+        oai: promptOai, powerUser: pu(), char: ch, history: promptHistory, userName: persona.name,
+        persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
+        group, memory,
+        regex: (text, isUser, depth) => rx(text, isUser ? PLACEMENT.USER_INPUT : PLACEMENT.AI_OUTPUT, { isPrompt: true, depth }, ch),
+    });
+}
+
+/** One reply from one character. Returns false if it was stopped or failed. */
+async function generateOne(mode, opts) {
+    if (S.busy) return false;
+    const ch = opts.speaker || S.char;
     const imp = mode === 'impersonate' ? impConn() : null;
-    if (imp && !connReady(imp)) { openSettings('connection'); toast(imp.source === 'openrouter' ? 'Save an OpenRouter key to use that model for writing your replies' : 'Set your OpenAI-compatible URL to use that model for writing your replies'); return; }
-    if (!imp && !isConnected()) { openSettings('connection'); toast('Set up a connection first'); return; }
+    if (imp && !connReady(imp)) { openSettings('connection'); toast(imp.source === 'openrouter' ? 'Save an OpenRouter key to use that model for writing your replies' : 'Set your OpenAI-compatible URL to use that model for writing your replies'); return false; }
+    if (!imp && !isConnected()) { openSettings('connection'); toast('Set up a connection first'); return false; }
     const useConn = imp || conn();
     if (useConn.local) {
-        try { await ensureLocal(); } catch (e) { toast(e.message, 5000); return; }
+        try { await ensureLocal(); } catch (e) { toast(e.message, 5000); return false; }
     }
     const persona = currentPersona();
     const history = S.messages.filter(m => !m.is_system);
@@ -665,42 +981,58 @@ async function generate(mode = 'normal', opts = {}) {
 
     if (mode === 'swipe' || mode === 'regenerate') {
         const li = lastCharIndex();
-        if (li !== S.messages.length - 1) return generate('normal');
+        if (li !== S.messages.length - 1) return generateOne('normal', opts);
         target = S.messages[li];
         promptHistory = S.messages.slice(0, li).filter(m => !m.is_system);
     } else if (mode === 'continue') {
         const li = lastCharIndex();
-        if (li !== S.messages.length - 1) return generate('normal');
+        if (li !== S.messages.length - 1) return generateOne('normal', opts);
         target = S.messages[li];
         base = target.mes;
     }
+    // The real message objects behind promptHistory (compaction below makes copies).
+    const promptSource = promptHistory;
 
+    const macro = { ...macroCtx(ch), charName: ch.name, char: ch };
     const books = await loadWorldBooks().catch(() => []);
-    const wi = activateWorldInfo(books, promptHistory, { charName: S.char.name, userName: persona.name, char: S.char },
-        S.settings.world_info_settings || {});
+    const wi = activateWorldInfo(books, promptHistory, macro, S.settings.world_info_settings || {},
+        { regex: (text, depth) => rx(text, PLACEMENT.WORLD_INFO, { isPrompt: true, depth }, ch) });
     if (ui().compactOld) promptHistory = compactHistory(promptHistory);
-    // An on-device model only has the context it was started with.
-    const promptOai = useConn.local
-        ? { ...oai(), openai_max_context: Math.min(Number(oai().openai_max_context) || 8192, Number(localCfg().ctx) || 4096) }
-        : oai();
-    let { messages, stats } = buildPrompt({
-        oai: promptOai, powerUser: pu(), char: S.char, history: promptHistory, userName: persona.name,
-        persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
-    });
+
+    const useMemory = ui().memoryOn && mode !== 'impersonate';
+    const memSet = MEM.memorySettings(S.settings);
+    const memoryFor = (text) => (text ? { text: MEM.formatMemory(text, memSet.template), position: memSet.position, depth: memSet.depth, role: memSet.role } : null);
+    let latest = useMemory ? latestIn(promptSource) : { text: '', index: -1 };
+    let built = promptFor({ ch, promptHistory, persona, wi, mode, useConn, memory: memoryFor(latest.text) });
+
+    // Memory summary: when older messages no longer fit, fold them into the summary first.
+    if (useMemory && built.stats.kept < built.stats.total) {
+        const dropped = built.stats.total - built.stats.kept;
+        if (latest.index + 1 < dropped) {
+            const upTo = Math.max(dropped, Math.min(promptSource.length - 2, dropped + Number(memSet.promptInterval || 10)));
+            const fresh = await updateMemory(promptSource, latest, upTo, useConn);
+            if (fresh) {
+                latest = fresh;
+                built = promptFor({ ch, promptHistory, persona, wi, mode, useConn, memory: memoryFor(latest.text) });
+            }
+        }
+    }
+    let { messages, stats, startContent } = built;
     messages = await inlineImages(messages);
-    messages = addInteractiveGuide(messages, { charName: S.char.name, userName: persona.name, char: S.char });
+    messages = addInteractiveGuide(messages, macro, startContent);
     if (mode === 'continue') {
-        messages.push({ role: 'system', content: substitute(oai().continue_nudge_prompt || '[Continue your last message without repeating its original content.]', { charName: S.char.name, userName: persona.name, char: S.char }) });
+        messages.push({ role: 'system', content: substitute(oai().continue_nudge_prompt || '[Continue your last message without repeating its original content.]', macro) });
     }
 
     // Prepare the message we stream into.
     const started = nowIso();
     if (mode === 'normal') {
         target = {
-            name: S.char.name, is_user: false, is_system: false, send_date: started, mes: '',
+            name: ch.name, is_user: false, is_system: false, send_date: started, mes: '',
             extra: { api: 'openai', model: conn().model }, swipe_id: 0, swipes: [''],
             swipe_info: [{ send_date: started, gen_started: started, extra: {} }],
         };
+        if (isGroup()) { target.original_avatar = ch.avatar; target.force_avatar = api.avatarThumb(ch.avatar); }
         S.messages.push(target);
     } else if (mode === 'swipe') {
         target.swipes ??= [target.mes];
@@ -709,13 +1041,13 @@ async function generate(mode = 'normal', opts = {}) {
         target.swipe_info.push({ send_date: started, gen_started: started, extra: {} });
         target.swipe_id = target.swipes.length - 1;
         target.mes = '';
-        target.extra = { ...(target.extra || {}), reasoning: '' };
+        target.extra = { ...(target.extra || {}), reasoning: '', stm_expression: undefined };
     } else if (mode === 'regenerate') {
         target.mes = '';
-        target.extra = { ...(target.extra || {}), reasoning: '' };
+        target.extra = { ...(target.extra || {}), reasoning: '', stm_expression: undefined };
     }
 
-    S.ctxNote = (mode !== 'impersonate' && stats.kept < stats.total) ? stats : null;
+    S.ctxNote = (mode !== 'impersonate' && stats.kept < stats.total) ? { ...stats, memory: !!latest.text } : null;
     document.querySelectorAll('.ctx-note').forEach(n => n.remove());
     setBusy(true);
     const ctrl = new AbortController();
@@ -729,6 +1061,7 @@ async function generate(mode = 'normal', opts = {}) {
 
     let result = { text: '', reasoning: '' };
     let error = null;
+    let aborted = false;
     let lastPaint = 0;
     // Gibberish guard: watches the thinking and the reply separately.
     let soupHit = null;
@@ -753,7 +1086,7 @@ async function generate(mode = 'normal', opts = {}) {
                 if (reasoning) target.extra.reasoning = reasoning;
                 bodyNode = document.querySelector(`.msg[data-i="${idx}"] .msg-body`);
                 if (bodyNode) {
-                    bodyNode.innerHTML = renderText(target.mes);
+                    bodyNode.innerHTML = messageHtml(target, idx);
                     bodyNode.classList.add('caret');
                 }
                 if (reasoning && !text) {
@@ -765,15 +1098,16 @@ async function generate(mode = 'normal', opts = {}) {
         });
     } catch (e) {
         if (e.name !== 'AbortError') error = e;
+        else if (!soupHit) aborted = true;
     }
 
     setBusy(false);
     S.abort = null;
     const finished = nowIso();
     if (mode === 'impersonate') {
-        if (result.text) { $('#input').value = result.text.trim(); autoGrow(); }
+        if (result.text) { $('#input').value = rx(result.text.trim(), PLACEMENT.USER_INPUT, {}, ch); autoGrow(); }
         if (error) toast(error.message, 5000);
-        return;
+        return !error;
     }
 
     if (soupHit) {
@@ -786,17 +1120,18 @@ async function generate(mode = 'normal', opts = {}) {
             error.soup = true;
         }
     }
-    const retrySoup = () => generate(mode === 'continue' || mode === 'regenerate' ? mode : (S.messages.at(-1)?.is_user ? 'normal' : 'swipe'), { soupRetried: true });
+    const retrySoup = () => generate(mode === 'continue' || mode === 'regenerate' ? mode : (S.messages.at(-1)?.is_user ? 'normal' : 'swipe'), { soupRetried: true, speaker: isGroup() ? ch : undefined });
     const soupNote = (msg) => el('div', { class: 'msg-error soup' }, el('span', {}, msg),
         el('button', { class: 'btn small', onclick: (e) => { e.currentTarget.parentElement.remove(); retrySoup(); } }, 'Try again'));
     const autoRetry = soupHit && ui().soupRetry && !opts.soupRetried;
 
     let text = result.text || '';
     if (mode !== 'continue') text = text.replace(/^\s+/, '');
-    target.mes = (base + text).replace(/\s+$/, '');
-    if (result.reasoning) target.extra.reasoning = result.reasoning;
+    // "Character replies" regex scripts change the stored reply, like in SillyTavern.
+    target.mes = rx((base + text).replace(/\s+$/, ''), PLACEMENT.AI_OUTPUT, {}, ch);
+    if (result.reasoning) target.extra.reasoning = rx(result.reasoning, PLACEMENT.REASONING, {}, ch);
 
-    if (!target.mes && !error && mode !== 'continue') error = new Error('The model returned an empty reply.');
+    if (!target.mes && !error && mode !== 'continue') error = new Error(aborted ? 'Stopped before the model wrote anything.' : 'The model returned an empty reply.');
 
     if (error && !target.mes) {
         // Undo the empty placeholder.
@@ -807,11 +1142,11 @@ async function generate(mode = 'normal', opts = {}) {
             target.mes = target.swipes[target.swipe_id];
         }
         renderMessages();
-        $('#messages').append(error.soup ? soupNote(error.message) : el('div', { class: 'msg-error' }, error.message));
+        if (!aborted) $('#messages').append(error.soup ? soupNote(error.message) : el('div', { class: 'msg-error' }, error.message));
         scrollToEnd();
         if (mode === 'regenerate') saveChatSoon();
         if (autoRetry) { toast('The model went off the rails. Trying once more…'); retrySoup(); }
-        return;
+        return false;
     }
 
     if (Array.isArray(target.swipes)) {
@@ -829,7 +1164,10 @@ async function generate(mode = 'normal', opts = {}) {
     showCtxNote();
     scrollToEnd();
     await saveChatNow();
+    // Emotion picture for the new reply (only when character pictures are turned on).
+    detectExpression(target, ch, useConn).catch(e => console.warn('Emotion check failed:', e));
     if (autoRetry) { toast('The model went off the rails. Trying once more…'); retrySoup(); }
+    return !aborted && !error;
 }
 
 function fmtTokens(n) {
@@ -846,9 +1184,127 @@ function showCtxNote() {
     const text = st.kept <= 1
         ? `Only your last message fit in the ${fmtTokens(st.context)} context, so the model can't see the rest of this chat (${st.total} messages).`
         : `Only the last ${st.kept} of ${st.total} messages fit in the ${fmtTokens(st.context)} context. Older messages weren't sent.`;
-    $('#messages').append(el('div', { class: 'ctx-note' },
-        el('span', {}, text),
-        el('button', { class: 'btn small', onclick: () => openSettings('preset') }, 'Raise context size')));
+    const raise = el('button', { class: 'btn small', onclick: () => openSettings('preset') }, 'Raise context size');
+    const note = el('div', { class: 'ctx-note' }, el('span', {}, text));
+    if (!ui().memoryOn) {
+        // Memory is never turned on by itself: this is where it is offered.
+        note.append(
+            el('span', { class: 'ctx-q' }, 'Turn on memory summary? The model then keeps a short summary of what it can no longer see. It costs an extra request now and then.'),
+            el('div', { class: 'btn-row' },
+                el('button', { class: 'btn small primary', onclick: () => turnOnMemory() }, 'Turn on memory'),
+                raise));
+    } else {
+        note.append(
+            el('span', { class: 'ctx-q' }, st.memory ? 'A memory summary covers the older messages.' : 'Memory summary is on; it updates with the next reply.'),
+            el('div', { class: 'btn-row' }, el('button', { class: 'btn small', onclick: () => memorySheet() }, 'Memory'), raise));
+    }
+    $('#messages').append(note);
+}
+
+function turnOnMemory() {
+    ui().memoryOn = true;
+    MEM.memorySettings(S.settings);
+    persistSettings();
+    if (S.ctxNote) S.ctxNote.memory = false;
+    showCtxNote();
+    toast('Memory summary on. It updates with the next reply.');
+}
+
+/** The newest summary among these messages: { text, index } (index into the list). */
+function latestIn(list) {
+    for (let i = list.length - 1; i >= 0; i--) {
+        const v = list[i]?.extra?.memory;
+        if (typeof v === 'string' && v.trim()) return { text: v, index: i };
+    }
+    return { text: '', index: -1 };
+}
+
+/**
+ * Folds list[latest.index + 1 .. upTo) into the summary and stores it on list[upTo - 1]
+ * (message.extra.memory, as SillyTavern's Summarize does). Returns the new { text, index } or null.
+ */
+async function updateMemory(list, latest, upTo, useConn = conn(), { quiet = false } = {}) {
+    const ms = MEM.memorySettings(S.settings);
+    const from = Math.max(0, latest.index + 1);
+    if (upTo <= from) return null;
+    const lines = list.slice(from, upTo).map(m => {
+        const t = String(m.mes || '').replace(/```html[\s\S]*?```/gi, '[app]').replace(/<[^>]+>/g, ' ').replace(/[ \t]+/g, ' ').trim();
+        return `${m.name || (m.is_user ? currentPersona().name : chatTitle())}: ${t}`;
+    }).filter(l => l.length > 3);
+    if (!lines.length) return null;
+    const ctxSize = useConn.local ? Math.min(Number(oai().openai_max_context) || 8192, Number(localCfg().ctx) || 4096) : (Number(oai().openai_max_context) || 8192);
+    const words = Number(ms.promptWords) || 200;
+    const budget = Math.max(800, ctxSize - words * 2 - 700);
+    const chunks = MEM.chunkLines(lines, budget, estimateTokens);
+    let summary = latest.text || '';
+    const notice = quiet ? null : el('div', { class: 'ctx-note memo-busy' }, el('span', {}, 'Updating the memory summary…'));
+    if (notice) { $('#messages').append(notice); scrollToEnd(); }
+    try {
+        for (const chunk of chunks) {
+            const msgs = MEM.summaryRequest({ previous: summary, lines: chunk, prompt: ms.prompt, words });
+            const r = await api.generate({ ...generationBody(msgs, useConn), stream: false, max_tokens: Math.max(400, words * 3) });
+            const clean = MEM.cleanSummary(r.text);
+            if (clean) summary = clean;
+        }
+    } catch (e) {
+        toast('Memory summary failed: ' + e.message, 5000);
+        return null;
+    } finally { notice?.remove(); }
+    if (!summary || summary === latest.text) return null;
+    const holder = list[upTo - 1];
+    holder.extra ??= {};
+    holder.extra.memory = summary;
+    saveChatSoon();
+    return { text: summary, index: upTo - 1 };
+}
+
+/** View, edit or rebuild the summary. */
+function memorySheet() {
+    const u = ui();
+    const list = S.messages.filter(m => !m.is_system);
+    const latest = latestIn(list);
+    const ta = el('textarea', { rows: 10, placeholder: 'No summary yet. It is written when the chat no longer fits in the context, or when you tap “Update now”.' });
+    ta.value = latest.text;
+    const status = el('p', { class: 'status-line' }, latest.text
+        ? `Covers messages 1–${latest.index + 1} of ${list.length}.`
+        : '');
+    const busy = (b) => { root.querySelectorAll('button').forEach(x => { x.disabled = b; }); };
+    const run = async (fromScratch) => {
+        if (!isConnected()) { toast('Set up a connection first'); return; }
+        busy(true);
+        status.className = 'status-line'; status.textContent = 'Summarising… this can take a minute.';
+        const c = conn();
+        if (c.local) { try { await ensureLocal(); } catch (e) { status.textContent = e.message; busy(false); return; } }
+        const base = fromScratch ? { text: '', index: -1 } : latest;
+        if (fromScratch) list.forEach(m => { if (m.extra?.memory) delete m.extra.memory; });
+        const upTo = Math.max(base.index + 2, list.length - 2);
+        const r = await updateMemory(list, base, Math.min(upTo, list.length), c, { quiet: true });
+        busy(false);
+        if (r) { memorySheet(); toast('Memory summary updated'); } else { status.className = 'status-line err'; status.textContent = 'Nothing new to summarise yet.'; }
+    };
+    const onCb = el('input', { type: 'checkbox' });
+    onCb.checked = !!u.memoryOn;
+    onCb.addEventListener('change', () => { u.memoryOn = onCb.checked; persistSettings(); showCtxNote(); });
+    const root = el('div', {},
+        el('h2', {}, 'Memory summary'),
+        el('label', { class: 'toggle' }, el('span', {}, 'Keep a summary of older messages'), onCb),
+        el('p', { class: 'hint' }, 'When the chat grows past the context size, older messages are folded into this summary, which is sent with every reply. It is saved in the chat, so the full SillyTavern interface (Summarize) uses it too.'),
+        el('label', { class: 'field' }, el('span', {}, 'Summary'), ta),
+        status,
+        el('div', { class: 'btn-row' },
+            el('button', {
+                class: 'btn primary', onclick: () => {
+                    const holder = latest.index >= 0 ? list[latest.index] : list.at(-2) || list.at(-1);
+                    if (!holder) return;
+                    holder.extra ??= {};
+                    holder.extra.memory = ta.value.trim();
+                    saveChatSoon(); toast('Summary saved');
+                },
+            }, 'Save'),
+            el('button', { class: 'btn', onclick: () => run(false) }, 'Update now')),
+        el('button', { class: 'btn block', style: 'margin-top:10px', onclick: (ev) => { if (confirmTwice(ev.currentTarget, 'Tap again to rebuild')) run(true); } }, 'Rebuild from the start'),
+        el('p', { class: 'hint', style: 'margin-top:10px' }, 'Summary length, the instruction and where it goes in the prompt are under Settings → Advanced → Memory summary.'));
+    openSheet(root, { tall: true });
 }
 
 function setBusy(b) {
@@ -859,9 +1315,10 @@ function setBusy(b) {
 }
 
 async function send() {
-    if (S.busy) { S.abort?.abort(); return; }
+    if (S.busy) { S.groupStop = true; S.abort?.abort(); return; }
     const input = $('#input');
-    const text = input.value.trim();
+    // "Your messages" regex scripts change what is stored, like in SillyTavern.
+    const text = rx(input.value.trim(), PLACEMENT.USER_INPUT);
     document.querySelectorAll('.msg-error').forEach(n => n.remove());
     if (text || S.pending.length) {
         const persona = currentPersona();
@@ -886,10 +1343,11 @@ async function send() {
         autoGrow();
         renderMessages();
         saveChatSoon();
-    } else if (!S.messages.length || !S.messages.at(-1).is_user) {
-        // Empty send on a character message: ask for another reply.
-        if (!S.messages.length) return;
+        await generate('normal', { userInput: true });
+        return;
     }
+    // Empty send: ask for another reply.
+    if (!S.messages.length) return;
     await generate('normal');
 }
 
@@ -912,7 +1370,7 @@ function swipe(dir) {
     m.swipe_id = next;
     m.mes = m.swipes[next];
     const info = m.swipe_info?.[next];
-    m.extra = { ...(m.extra || {}), reasoning: info?.extra?.reasoning || '' };
+    m.extra = { ...(m.extra || {}), reasoning: info?.extra?.reasoning || '', stm_expression: info?.extra?.stm_expression };
     rerenderMessage(i);
     saveChatSoon();
 }
@@ -944,8 +1402,9 @@ function closeSheet(silent = false, force = false) {
     S.sheetGuard = null;
     $('#sheet').hidden = true;
     $('#scrim').hidden = true;
-    if (!silent && S.char && location.hash.startsWith('#/chat/')) renderChatHeader();
-    if (!silent && location.hash.startsWith('#/') && !location.hash.startsWith('#/chat/')) renderChars();
+    const inChat = /^#\/(chat|group)\//.test(location.hash);
+    if (!silent && (S.char || S.group) && inChat) renderChatHeader();
+    if (!silent && !inChat && !location.hash.startsWith('#/tree/')) renderChars();
 }
 
 function actionItem(iconName, label, fn, cls = '') {
@@ -997,8 +1456,7 @@ async function branchFrom(i) {
     S.header.chat_metadata = { ...(S.header.chat_metadata || {}), integrity: uuid(), main_chat: oldName };
     S.messages = keep;
     await saveChatNow();
-    await api.setCharacterChat(S.char.avatar, S.chatFile);
-    S.char.chat = S.chatFile;
+    await setCurrentChat(S.chatFile);
     renderChatHeader(); renderMessages();
     toast('Started a branch');
 }
@@ -1014,7 +1472,7 @@ function editMessage(i) {
             el('button', { class: 'btn', onclick: () => closeSheet() }, 'Cancel'),
             el('button', {
                 class: 'btn primary', onclick: () => {
-                    m.mes = ta.value;
+                    m.mes = rx(ta.value, m.is_user ? PLACEMENT.USER_INPUT : PLACEMENT.AI_OUTPUT, { isEdit: true }, m.is_user ? S.char : authorOf(m));
                     if (Array.isArray(m.swipes)) m.swipes[m.swipe_id ?? 0] = m.mes;
                     closeSheet(); rerenderMessage(i); saveChatSoon();
                 },
@@ -1034,7 +1492,10 @@ function toolsSheet() {
     } else if (S.messages.length && S.messages.at(-1).is_user) {
         items.push(actionItem('play', 'Get a reply', () => generate('normal')));
     }
+    if (isGroup()) items.push(actionItem('users', 'Choose who replies', () => speakerSheet()));
     items.push(actionItem('plus', 'New chat', () => startNewChat()));
+    if (ui().memoryOn) items.push(actionItem('memory', 'Memory summary', () => memorySheet()));
+    if (ui().visuals.on) items.push(actionItem('image', 'Chat background', () => backgroundSheet()));
     items.push(actionItem('swords', ui().combatOn ? 'Combat HUD: on (tap to turn off)' : 'Combat HUD: off (tap to turn on)', () => {
         const u = ui();
         u.combatOn = !u.combatOn;
@@ -1042,9 +1503,40 @@ function toolsSheet() {
         renderChatHeader();
         toast(u.combatOn ? 'Combat HUD on. Replies will end with a fight HUD.' : 'Combat HUD off');
     }));
-    items.push(actionItem('chat', 'All chats with ' + S.char.name, () => chatsSheet()));
-    items.push(actionItem('tree', 'Chat tree', () => { location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); }));
+    items.push(actionItem('chat', isGroup() ? `All chats in ${S.group.name}` : 'All chats with ' + S.char.name, () => chatsSheet()));
+    if (!isGroup()) items.push(actionItem('tree', 'Chat tree', () => { location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); }));
     openSheet(el('div', { class: 'action-list' }, ...items));
+}
+
+/** Group chats: pick the member who writes the next reply. */
+function speakerSheet() {
+    const off = S.group.disabled_members || [];
+    openSheet(el('div', {},
+        el('h2', {}, 'Who replies?'),
+        el('p', { class: 'hint' }, 'The member you pick writes the next reply, even if muted.'),
+        el('div', { class: 'action-list' }, ...S.members.map(c => el('button', {
+            class: 'list-item', onclick: () => { closeSheet(true); generate('normal', { speaker: c }); },
+        }, el('img', { src: api.avatarThumb(c.avatar), alt: '' }),
+        el('div', { class: 'li-main' }, el('b', {}, c.name), el('span', {}, off.includes(c.avatar) ? 'Muted' : (c.data?.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 70))))))));
+}
+
+/** Pick this chat's background from the characters' own backgrounds (saved like SillyTavern's chat background lock). */
+async function backgroundSheet() {
+    await loadVisuals();
+    const chars = isGroup() ? S.members : [S.char];
+    const bgs = chars.flatMap(c => (S.assets.get(c.avatar)?.backgrounds || []).map(b => ({ ...b, who: c.name })));
+    const meta = (S.header.chat_metadata ??= {});
+    const set = (url) => {
+        if (url) meta.custom_background = `url("${encodeURI(decodeURI(url))}")`; else delete meta.custom_background;
+        saveChatSoon(); applyBackground(); closeSheet(true);
+    };
+    openSheet(el('div', {},
+        el('h2', {}, 'Chat background'),
+        bgs.length ? el('div', { class: 'bg-grid' }, ...bgs.map(b => el('button', { class: 'bg-tile', onclick: () => set(b.path) },
+            el('img', { src: b.path, alt: '', loading: 'lazy' }), el('span', {}, b.name))))
+            : el('p', { class: 'hint' }, 'No backgrounds yet. Add some to the character under Edit character → Pictures. Cards in CHARX format often bring their own.'),
+        el('div', { class: 'btn-row', style: 'margin-top:12px' },
+            el('button', { class: 'btn', onclick: () => set(null) }, 'Default'))), { tall: bgs.length > 4 });
 }
 
 async function chatsSheet() {
@@ -1068,17 +1560,27 @@ async function chatsSheet() {
             toast(files.length > 1 ? 'Chats imported. Showing the last one.' : 'Chat imported');
         }
     });
-    let chats = await api.listChats(S.char.avatar);
+    let chats;
+    if (isGroup()) {
+        if (saveTimer) await saveChatNow();
+        chats = (await Promise.all((S.group.chats || []).map(async (id) => {
+            const info = await api.groupChatInfo(id);
+            return info ? { ...info, file_name: id } : { file_name: id, chat_items: '?', mes: '' };
+        })));
+    } else {
+        chats = await api.listChats(S.char.avatar);
+    }
     chats = chats.sort((a, b) => (Date.parse(b.last_mes) || 0) - (Date.parse(a.last_mes) || 0));
     box.textContent = '';
-    box.append(el('h2', {}, `Chats with ${S.char.name}`),
+    add(box, el('h2', {}, isGroup() ? `Chats in ${S.group.name}` : `Chats with ${S.char.name}`),
         el('div', { class: 'btn-row' },
             el('button', { class: 'btn primary', onclick: async () => { closeSheet(); await startNewChat(); } }, 'New chat'),
-            el('button', { class: 'btn', onclick: () => importInput.click() }, 'Import chat')),
-        el('div', { class: 'btn-row', style: 'margin-top:10px' },
+            isGroup() ? el('button', { class: 'btn', onclick: () => exportSheet(S.chatFile) }, 'Export chat')
+                : el('button', { class: 'btn', onclick: () => importInput.click() }, 'Import chat')),
+        isGroup() ? null : el('div', { class: 'btn-row', style: 'margin-top:10px' },
             el('button', { class: 'btn', onclick: () => exportSheet(S.chatFile) }, 'Export chat'),
             el('button', { class: 'btn', onclick: () => { closeSheet(true); location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); } }, 'Show as a tree')),
-        el('p', { class: 'hint', style: 'margin-top:10px' }, 'Import accepts SillyTavern .jsonl chats, plus .json exports from Agnai, CAI Tools, oobabooga, RisuAI and Kobold Lite.'),
+        isGroup() ? null : el('p', { class: 'hint', style: 'margin-top:10px' }, 'Import accepts SillyTavern .jsonl chats, plus .json exports from Agnai, CAI Tools, oobabooga, RisuAI and Kobold Lite.'),
         importInput,
         el('h3', {}, `${chats.length} saved`));
     for (const c of chats) {
@@ -1113,7 +1615,7 @@ function exportSheet(id) {
     const run = async (format) => {
         try {
             if (id === S.chatFile && saveTimer) await saveChatNow();
-            const text = await api.exportChat(S.char, id, format);
+            const text = isGroup() ? await api.exportGroupChat(id, format) : await api.exportChat(S.char, id, format);
             saveTextFile(`${safe}.${format}`, text, format === 'txt' ? 'text/plain' : 'application/octet-stream');
             closeSheet(true);
         } catch (e) { toast(e.message, 4000); }
@@ -1140,8 +1642,16 @@ function chatOptions(id) {
                     const n = nameInput.value.trim();
                     if (!n || n === id) return;
                     try {
-                        await api.renameChat(S.char, id, n);
-                        if (S.chatFile === id) { S.chatFile = n; await api.setCharacterChat(S.char.avatar, n); }
+                        if (isGroup()) {
+                            if (saveTimer) await saveChatNow();
+                            await api.renameGroupChat(id, n);
+                            S.group.chats = S.group.chats.map(x => (x === id ? n : x));
+                            if (S.chatFile === id) { S.chatFile = n; S.group.chat_id = n; }
+                            await api.saveGroup(S.group);
+                        } else {
+                            await api.renameChat(S.char, id, n);
+                            if (S.chatFile === id) { S.chatFile = n; await api.setCharacterChat(S.char.avatar, n); }
+                        }
                         toast('Chat renamed'); chatsSheet();
                     } catch (e) { toast(e.message); }
                 },
@@ -1150,8 +1660,14 @@ function chatOptions(id) {
             el('button', {
                 class: 'btn danger', onclick: async (ev) => {
                     if (!confirmTwice(ev.currentTarget, 'Tap again to delete')) return;
-                    await api.deleteChat(S.char, id);
-                    if (S.chatFile === id) await startNewChat();
+                    if (isGroup()) {
+                        await api.deleteGroupChat(id);
+                        S.group.chats = S.group.chats.filter(x => x !== id);
+                        if (S.chatFile === id) await startNewChat(); else await api.saveGroup(S.group);
+                    } else {
+                        await api.deleteChat(S.char, id);
+                        if (S.chatFile === id) await startNewChat();
+                    }
                     toast('Chat deleted'); chatsSheet();
                 },
             }, 'Delete'))));
@@ -1180,8 +1696,14 @@ function charInfoSheet() {
         ...block('Personality', c.personality),
         ...block('Scenario', c.scenario),
         el('h3', {}, 'More'),
-        el('p', { class: 'hint' }, 'Lorebooks and other extras are edited in the full SillyTavern interface.'),
-        el('div', { class: 'btn-row' },
+        el('div', { class: 'action-list' },
+            el('button', { class: 'list-item', onclick: () => creator.lorebookFor(c) }, icon(ICONS.book),
+                el('div', { class: 'li-main' }, el('b', {}, 'Lorebook'), el('span', {}, c.data?.extensions?.world ? `Linked: ${c.data.extensions.world}` : c.data?.character_book?.entries?.length ? `${c.data.character_book.entries.length} entries inside the card` : 'None yet'))),
+            el('button', { class: 'list-item', onclick: () => creator.regexManager(c) }, icon(ICONS.regex),
+                el('div', { class: 'li-main' }, el('b', {}, 'Regex scripts'), el('span', {}, `${(c.data?.extensions?.regex_scripts || []).length} in this character`))),
+            el('button', { class: 'list-item', onclick: () => creator.picturesFor(c) }, icon(ICONS.image),
+                el('div', { class: 'li-main' }, el('b', {}, 'Pictures'), el('span', {}, 'Emotion images, backgrounds and other pictures')))),
+        el('div', { class: 'btn-row', style: 'margin-top:14px' },
             el('button', { class: 'btn', onclick: () => openFullUi() }, 'Open full UI'),
             el('button', {
                 class: 'btn danger', onclick: async (ev) => {
@@ -1229,132 +1751,7 @@ function exportCharacterSheet() {
 }
 
 function characterEditor() {
-    const c = S.char;
-    const d = c.data || {};
-    const fields = {};
-    let dirty = false;
-    const markDirty = () => { dirty = true; status.className = 'status-line'; status.textContent = 'Unsaved changes'; };
-    const tokCount = (t) => Math.ceil((t || '').length / 3.35);
-
-    const text = (key, label, value, { rows = 4, tall = false, hint = '', counted = false } = {}) => {
-        const ta = el('textarea', { rows, class: tall ? 'tall' : '' });
-        ta.value = value || '';
-        const tok = counted ? el('span', { class: 'tok' }, `~${tokCount(ta.value)} tokens`) : null;
-        ta.addEventListener('input', () => { markDirty(); if (tok) tok.textContent = `~${tokCount(ta.value)} tokens`; });
-        fields[key] = ta;
-        return el('label', { class: 'field' }, el('span', {}, label, tok), hint ? el('div', { class: 'hint', style: 'margin:-2px 0 6px' }, hint) : null, ta);
-    };
-    const line = (key, label, value, attrs = {}) => {
-        const inp = el('input', { value: value ?? '', ...attrs });
-        inp.addEventListener('input', markDirty);
-        fields[key] = inp;
-        return el('label', { class: 'field' }, el('span', {}, label), inp);
-    };
-
-    // Alternate greetings: a growable list.
-    const greetBox = el('div');
-    const greetings = [...(d.alternate_greetings || [])];
-    const drawGreetings = () => {
-        greetBox.textContent = '';
-        greetings.forEach((g, i) => {
-            const ta = el('textarea', { rows: 4 });
-            ta.value = g;
-            ta.addEventListener('input', () => { greetings[i] = ta.value; markDirty(); });
-            greetBox.append(el('div', { class: 'field greet' }, el('span', {}, `Greeting ${i + 2}`),
-                el('button', { class: 'icon-btn', 'aria-label': `Remove greeting ${i + 2}`, onclick: (e) => { e.preventDefault(); greetings.splice(i, 1); markDirty(); drawGreetings(); } }, icon(ICONS.trash)), ta));
-        });
-        greetBox.append(el('button', { class: 'btn small', style: 'margin-bottom:14px', onclick: () => { greetings.push(''); markDirty(); drawGreetings(); } }, 'Add a greeting'));
-    };
-    drawGreetings();
-
-    const dp = d.extensions?.depth_prompt || {};
-    const roleSel = el('select', {}, ...['system', 'user', 'assistant'].map(r => el('option', { value: r, selected: (dp.role || 'system') === r || undefined }, r[0].toUpperCase() + r.slice(1))));
-    roleSel.addEventListener('change', markDirty);
-
-    const pic = el('input', { type: 'file', accept: 'image/*', hidden: true });
-    const picImg = el('img', { src: api.avatarThumb(c.avatar) + '&t=' + (S.picStamp || 0), alt: '' });
-    let newPic = null;
-    pic.addEventListener('change', () => {
-        newPic = pic.files[0] || null;
-        if (newPic) { picImg.src = URL.createObjectURL(newPic); markDirty(); }
-    });
-
-    const status = el('p', { class: 'status-line' });
-    const save = async () => {
-        const v = (k) => fields[k].value;
-        const name = v('name').trim();
-        if (!name) { status.className = 'status-line err'; status.textContent = 'The character needs a name.'; return; }
-        const tags = v('tags').split(',').map(t => t.trim()).filter(Boolean);
-        const depthPrompt = { prompt: v('depth_prompt'), depth: Math.max(0, Number(v('depth_depth')) || 0), role: roleSel.value };
-        const update = {
-            name, description: v('description'), personality: v('personality'), scenario: v('scenario'),
-            first_mes: v('first_mes'), mes_example: v('mes_example'), creatorcomment: v('creator_notes'), tags,
-            data: {
-                name, description: v('description'), personality: v('personality'), scenario: v('scenario'),
-                first_mes: v('first_mes'), mes_example: v('mes_example'), creator_notes: v('creator_notes'),
-                system_prompt: v('system_prompt'), post_history_instructions: v('post_history_instructions'),
-                alternate_greetings: greetings.filter(g => g.trim()), tags,
-                creator: v('creator'), character_version: v('character_version'),
-                extensions: { depth_prompt: depthPrompt },
-            },
-        };
-        status.className = 'status-line'; status.textContent = 'Saving…';
-        try {
-            await api.updateCharacter(c.avatar, update);
-            if (newPic) { await api.changeCharacterPicture(c.avatar, newPic); S.picStamp = Date.now(); }
-            const fresh = await api.getCharacter(c.avatar);
-            Object.assign(S.char, fresh);
-            const listed = S.chars.find(x => x.avatar === c.avatar);
-            if (listed) Object.assign(listed, { name: fresh.name, description: fresh.description, tags: fresh.tags, data: fresh.data, creator_notes: fresh.data?.creator_notes });
-            dirty = false;
-            renderChatHeader();
-            if (newPic) { document.querySelectorAll('img').forEach(im => { if (im.src.includes(encodeURIComponent(c.avatar))) im.src = api.avatarThumb(c.avatar) + '&t=' + S.picStamp; }); newPic = null; }
-            status.className = 'status-line ok'; status.textContent = 'Saved';
-            toast('Character saved');
-        } catch (e) {
-            status.className = 'status-line err'; status.textContent = e.message;
-        }
-    };
-
-    const root = el('div', { class: 'editor' },
-        el('div', { class: 'char-info-hero' },
-            el('button', { class: 'pic-btn', 'aria-label': 'Change picture', onclick: () => pic.click() }, picImg, el('span', {}, 'Change')),
-            el('div', { style: 'flex:1;min-width:0' }, line('name', 'Name', c.name))),
-        pic,
-        text('description', 'Description', c.description, { rows: 8, tall: true, counted: true, hint: 'Who the character is: appearance, background, how they act.' }),
-        text('first_mes', 'First message', c.first_mes, { rows: 6, counted: true, hint: 'How every new chat starts.' }),
-        el('h3', {}, 'Other greetings'),
-        el('p', { class: 'hint' }, 'Alternative first messages. Swipe the first message to switch between them.'),
-        greetBox,
-        text('personality', 'Personality', c.personality, { rows: 3, counted: true }),
-        text('scenario', 'Scenario', c.scenario, { rows: 3, counted: true }),
-        text('mes_example', 'Example dialogue', c.mes_example, { rows: 6, counted: true, hint: 'Start each example with <START>, then lines like {{user}}: … and {{char}}: …' }),
-        el('details', {},
-            el('summary', {}, 'Advanced'),
-            text('system_prompt', 'System prompt override', d.system_prompt, { rows: 4, hint: 'Replaces the preset’s main prompt for this character. {{original}} inserts the preset’s version.' }),
-            text('post_history_instructions', 'Post-history instructions', d.post_history_instructions, { rows: 4, hint: 'Sent after the chat history. {{original}} inserts the preset’s version.' }),
-            text('depth_prompt', 'Character note', dp.prompt, { rows: 3, hint: 'Inserted into the chat a few messages from the end, every turn.' }),
-            el('div', { class: 'field-row' }, line('depth_depth', 'Note depth', dp.depth ?? 4, { type: 'number', min: 0, inputmode: 'numeric' }),
-                el('label', { class: 'field' }, el('span', {}, 'Note role'), roleSel)),
-            text('creator_notes', 'Creator’s notes', d.creator_notes || c.creatorcomment, { rows: 3, hint: 'Shown to people using the card; not sent to the model.' }),
-            line('tags', 'Tags (comma separated)', (d.tags || c.tags || []).join(', ')),
-            el('div', { class: 'field-row' }, line('creator', 'Creator', d.creator), line('character_version', 'Version', d.character_version))),
-        el('div', { class: 'save-bar' }, status,
-            el('button', { class: 'btn', onclick: () => tryClose() }, 'Close'),
-            el('button', { class: 'btn primary', onclick: save }, 'Save')));
-
-    let warned = false;
-    const canClose = () => {
-        if (!dirty || warned) return true;
-        warned = true;
-        status.className = 'status-line err';
-        status.textContent = 'Unsaved changes. Close again to discard.';
-        setTimeout(() => { warned = false; }, 3500);
-        return false;
-    };
-    const tryClose = () => { if (canClose()) closeSheet(false, true); };
-    openSheet(root, { tall: true });
-    S.sheetGuard = canClose;
+    creator.characterEditor(S.char);
 }
 
 function openFullUi() {
@@ -1900,6 +2297,7 @@ const PRESET_MAP = {
     squash_system_messages: 'squash_system_messages', continue_prefill: 'continue_prefill',
     continue_postfix: 'continue_postfix', show_thoughts: 'show_thoughts', reasoning_effort: 'reasoning_effort',
     seed: 'seed', max_context_unlocked: 'max_context_unlocked',
+    extensions: 'extensions',
 };
 
 function applyPreset(name) {
@@ -1909,6 +2307,8 @@ function applyPreset(name) {
     for (const [pk, sk] of Object.entries(PRESET_MAP)) {
         if (entry.preset[pk] !== undefined) o[sk] = structuredClone(entry.preset[pk]);
     }
+    // A preset without its own extensions (regex scripts…) must not keep the previous preset's.
+    o.extensions = structuredClone(entry.preset.extensions || {});
     o.preset_settings_openai = name;
     persistSettings();
 }
@@ -2125,8 +2525,80 @@ function advancedTab(box) {
             el('p', { class: 'hint' }, 'Short text keeps labels, values and choices but drops styling, which saves tokens in long chats.'));
     }
 
+    {
+        // Names in the text sent to the model (SillyTavern's "Character names behavior").
+        const sel = el('select', {}, ...[[0, 'Only in group chats (default)'], [2, 'Always'], [-1, 'Never']].map(([v, l]) =>
+            el('option', { value: v, selected: Number(o.names_behavior ?? 0) === v || undefined }, l)));
+        sel.addEventListener('change', () => { o.names_behavior = Number(sel.value); persistSettings(); });
+        box.append(el('h3', {}, 'Names in messages'),
+            el('label', { class: 'field' }, el('span', {}, 'Put “Name:” before each message sent to the model'), sel));
+    }
+
+    {
+        const v = ui().visuals;
+        const tg = (label, key, after) => {
+            const cb = el('input', { type: 'checkbox' });
+            cb.checked = !!v[key];
+            cb.addEventListener('change', async () => { v[key] = cb.checked; persistSettings(); await after?.(); if (S.char || S.group) renderMessages(); });
+            return el('label', { class: 'toggle' }, el('span', {}, label), cb);
+        };
+        const method = el('select', {},
+            el('option', { value: 'model', selected: v.method === 'model' || undefined }, 'Ask the model (1 extra request per reply)'),
+            el('option', { value: 'words', selected: v.method === 'words' || undefined }, 'Guess from words (free, rougher)'));
+        method.addEventListener('change', () => { v.method = method.value; persistSettings(); });
+        const sub = el('div', { class: 'sub-settings', hidden: !v.on || undefined },
+            tg('Emotion images', 'expressions'),
+            el('label', { class: 'field' }, el('span', {}, 'How the emotion is picked'), method),
+            tg('Show on every reply (not just the latest)', 'allReplies'),
+            tg('Chat backgrounds', 'backgrounds'),
+            tg('Pictures named in messages ({{img::name}} and similar)', 'assetTags'));
+        box.append(el('h3', {}, 'Character pictures'),
+            tg('Show character pictures', 'on', async () => { sub.hidden = !v.on; if (v.on) await loadVisuals(true); }),
+            el('p', { class: 'hint' }, 'Like RisuAI: an emotion picture with each reply, the character’s own chat background, and pictures the card refers to by name. Uses SillyTavern’s expression sprites, so CHARX and RisuAI cards bring theirs along. Add your own under a character’s Pictures.'),
+            sub);
+    }
+
+    {
+        const ms = MEM.memorySettings(S.settings);
+        const u = ui();
+        const onCb = el('input', { type: 'checkbox' });
+        onCb.checked = !!u.memoryOn;
+        onCb.addEventListener('change', () => { u.memoryOn = onCb.checked; persistSettings(); });
+        const num = (label, key, min, max) => {
+            const inp = el('input', { type: 'number', min, max, value: ms[key], inputmode: 'numeric', style: 'width:90px' });
+            inp.addEventListener('change', () => { ms[key] = Math.min(max, Math.max(min, Number(inp.value) || min)); inp.value = ms[key]; persistSettings(); });
+            return el('label', { class: 'toggle' }, el('span', {}, label), inp);
+        };
+        const pos = el('select', {}, ...[[0, 'After the main prompt'], [2, 'Before the main prompt'], [1, 'In the chat, at a depth']].map(([val, l]) =>
+            el('option', { value: val, selected: Number(ms.position) === val || undefined }, l)));
+        pos.addEventListener('change', () => { ms.position = Number(pos.value); persistSettings(); });
+        const tpl = el('textarea', { rows: 2 });
+        tpl.value = ms.template;
+        tpl.addEventListener('change', () => { ms.template = tpl.value || MEM.DEFAULT_TEMPLATE; persistSettings(); });
+        const prompt = el('textarea', { rows: 5 });
+        prompt.value = ms.prompt;
+        prompt.addEventListener('change', () => { ms.prompt = prompt.value || MEM.DEFAULT_PROMPT; persistSettings(); });
+        box.append(el('h3', {}, 'Memory summary'),
+            el('label', { class: 'toggle' }, el('span', {}, 'Keep a summary of messages that no longer fit'), onCb),
+            el('p', { class: 'hint' }, 'Off unless you turn it on. When older messages drop out of the context, they are summarised with one extra request and the summary is sent instead. Shared with SillyTavern’s Summarize extension.'),
+            num('Summary length (words)', 'promptWords', 25, 1000),
+            num('Summarise this many extra messages each time', 'promptInterval', 0, 250),
+            el('label', { class: 'field' }, el('span', {}, 'Where the summary goes'), pos),
+            num('Depth (for “in the chat”)', 'depth', 0, 100),
+            el('div', { class: 'prompt-card' }, el('div', { class: 'pc-head' }, el('b', {}, 'Summary wrapper')), el('div', { class: 'hint' }, '{{summary}} is replaced with the summary.'), tpl),
+            el('div', { class: 'prompt-card' }, el('div', { class: 'pc-head' }, el('b', {}, 'Summarising instruction'),
+                el('button', { class: 'btn small', onclick: () => { prompt.value = MEM.DEFAULT_PROMPT; ms.prompt = MEM.DEFAULT_PROMPT; persistSettings(); toast('Restored the default text'); } }, 'Reset')),
+            el('div', { class: 'hint' }, '{{words}} is the summary length above.'), prompt));
+    }
+
+    box.append(el('h3', {}, 'Regex scripts'),
+        el('p', { class: 'hint' }, 'Find-and-replace rules that tidy replies, hide status blocks or change what is sent. Shared with SillyTavern’s Regex extension.'),
+        el('button', { class: 'btn block', onclick: () => creator.regexManager(null) }, 'Manage regex scripts'));
+
+    backupSection(box);
+
     box.append(el('h3', {}, 'Full SillyTavern'),
-        el('p', { class: 'hint' }, 'Group chats, lorebooks, extensions, character editing, themes and every other setting live in the original interface. Your data is shared between both.'),
+        el('p', { class: 'hint' }, 'Extensions, themes, slash commands and every other setting live in the original interface. Your data is shared between both.'),
         el('button', { class: 'btn block', onclick: () => openFullUi() }, 'Open full SillyTavern'));
 
     if (window.AndroidBridge) {
@@ -2137,6 +2609,72 @@ function advancedTab(box) {
                 el('button', { class: 'btn', onclick: () => window.AndroidBridge.restartServer() }, 'Restart server')),
             log);
     }
+}
+
+// ------------------------------------------------------------------------
+// Backup and restore
+// ------------------------------------------------------------------------
+async function bridgeCall(action, args = {}) {
+    const raw = await window.AndroidBridge.data(action, args);
+    const r = JSON.parse(raw || '{}');
+    if (r.error) throw new Error(r.error);
+    return r;
+}
+
+function backupSection(box) {
+    const app = !!window.AndroidBridge?.data;
+    const status = el('p', { class: 'status-line' });
+    const keys = el('input', { type: 'checkbox' });
+    const run = async (btn, fn) => {
+        btn.disabled = true;
+        try { await fn(); } catch (e) { status.className = 'status-line err'; status.textContent = e.message; } finally { btn.disabled = false; }
+    };
+    const backup = el('button', {
+        class: 'btn primary', onclick: () => run(backup, async () => {
+            if (saveTimer) await saveChatNow();
+            await api.saveSettings(S.settings);
+            status.className = 'status-line'; status.textContent = 'Packing your data… this can take a minute.';
+            if (app) {
+                const r = await bridgeCall('backup', { keys: keys.checked });
+                status.className = 'status-line ok';
+                status.textContent = `Saved ${r.name} to Downloads/SillyTavern (${fmtBytes(r.bytes)}, ${r.files} files).`;
+            } else {
+                const blob = await api.downloadBackup();
+                saveBlob(`sillytavern-backup-${chatTimestamp().replace(/@.*/, '')}.zip`, blob);
+                status.className = 'status-line ok'; status.textContent = `Backup downloaded (${fmtBytes(blob.size)}).`;
+            }
+        }),
+    }, 'Back up everything');
+    const restore = el('button', {
+        class: 'btn', onclick: (ev) => {
+            if (!confirmTwice(ev.currentTarget, 'Tap again: replaces your data')) return;
+            run(restore, async () => {
+                status.className = 'status-line'; status.textContent = 'Pick the backup .zip file…';
+                const r = await bridgeCall('restore');
+                if (r.cancelled) { status.textContent = ''; return; }
+                status.className = 'status-line ok'; status.textContent = 'Restored. Restarting…';
+            });
+        },
+    }, 'Restore a backup');
+    add(box, el('h3', {}, 'Backup'),
+        el('p', { class: 'hint' }, 'One .zip with your characters, chats, groups, lorebooks, presets, personas, pictures and settings, in the same layout as SillyTavern’s own backup, so it also opens in SillyTavern on a computer.'),
+        app ? el('label', { class: 'toggle' }, el('span', {}, 'Include API keys (keep the file private)'), keys) : null,
+        el('div', { class: 'btn-row' }, backup, app ? restore : null),
+        status);
+    if (!app) {
+        box.append(el('p', { class: 'hint' }, 'Restoring works in the Android app. On a computer, unzip the backup into SillyTavern’s data/default-user folder.'));
+        return;
+    }
+    bridgeCall('backupInfo').then((info) => {
+        if (!info.undo) return;
+        const undo = el('button', {
+            class: 'btn block', style: 'margin-top:10px', onclick: (ev) => {
+                if (!confirmTwice(ev.currentTarget, 'Tap again to go back')) return;
+                run(undo, async () => { await bridgeCall('restoreUndo'); status.className = 'status-line ok'; status.textContent = 'Going back… restarting.'; });
+            },
+        }, `Undo the restore of ${new Date(info.undo).toLocaleString()}`);
+        box.insertBefore(undo, status);
+    }).catch(() => { /* older app */ });
 }
 
 // ------------------------------------------------------------------------
@@ -2217,7 +2755,7 @@ function combatBlock(u) {
     return `${u.combatText}\n<combat_hud_example>\n${EXAMPLES.hud.html}\n</combat_hud_example>`;
 }
 
-function addInteractiveGuide(messages, ctx) {
+function addInteractiveGuide(messages, ctx, startContent) {
     const u = ui();
     const text = [
         u.guideOn ? u.guideText : '',
@@ -2226,11 +2764,72 @@ function addInteractiveGuide(messages, ctx) {
         u.combatOn && u.interactive ? combatBlock(u) : '',
     ].filter(t => t && t.trim()).map(t => substitute(t, ctx)).join('\n\n');
     if (!text) return messages;
-    const marker = oai().new_chat_prompt || '[Start a new Chat]';
+    const marker = startContent || oai().new_chat_prompt || '[Start a new Chat]';
     const at = messages.findIndex(x => x.role === 'system' && x.content === marker);
     const out = messages.slice();
     out.splice(at >= 0 ? at : Math.min(1, out.length), 0, { role: 'system', content: text });
     return out;
+}
+
+// ------------------------------------------------------------------------
+// Character pictures: emotion images, backgrounds, pictures in messages
+// ------------------------------------------------------------------------
+async function loadVisuals(fresh = false) {
+    if (!ui().visuals.on) return;
+    const chars = isGroup() ? S.members : [S.char];
+    await Promise.all(chars.map(async (c) => {
+        if (!c?.avatar) return;
+        try { S.assets.set(c.avatar, await VIS.loadAssets(c, S.settings, { fresh })); } catch (e) { console.warn('Pictures not loaded:', e); }
+    }));
+}
+
+function spriteNode(m, i, author) {
+    const v = ui().visuals;
+    if (!v.on || !v.expressions) return null;
+    const label = m.extra?.stm_expression;
+    if (!label) return null;
+    if (!v.allReplies && i !== lastCharIndex()) return null;
+    const path = VIS.spriteFor(S.assets.get(author?.avatar), label);
+    if (!path) return null;
+    return el('div', { class: 'sprite' },
+        el('img', { src: path, alt: `${author.name}: ${label}`, onclick: (e) => { e.stopPropagation(); openLightbox(path); } }),
+        el('span', { class: 'sprite-label' }, label));
+}
+
+/** Picks an emotion picture for a new reply: by asking the model (one short request) or from words in it. */
+async function detectExpression(target, ch, useConn = conn()) {
+    const v = ui().visuals;
+    if (!v.on || !v.expressions || !target?.mes || !ch?.avatar) return;
+    let assets = S.assets.get(ch.avatar);
+    if (!assets) { assets = await VIS.loadAssets(ch, S.settings); S.assets.set(ch.avatar, assets); }
+    const labels = VIS.spriteLabels(assets);
+    if (!labels.length) return;
+    const text = String(target.mes).replace(/```html[\s\S]*?```/gi, ' ').replace(/<[^>]+>/g, ' ').slice(-2000);
+    let label = null;
+    if (v.method === 'model' && isConnected()) {
+        try {
+            const tpl = S.settings.extension_settings?.expressions?.llmPrompt || VIS.EXPRESSION_PROMPT;
+            const prompt = substitute(String(tpl).replace(/{{labels}}/gi, labels.join(', ')), { ...macroCtx(ch), charName: ch.name, char: ch });
+            const r = await api.generate({ ...generationBody([{ role: 'system', content: prompt }, { role: 'user', content: text }], useConn), stream: false, max_tokens: 60, include_reasoning: false });
+            label = VIS.parseExpression(r.text, labels);
+        } catch (e) { console.warn('Emotion check failed:', e.message); }
+    }
+    label ||= VIS.guessExpression(text, labels);
+    if (!label) return;
+    target.extra ??= {};
+    target.extra.stm_expression = label;
+    const info = Array.isArray(target.swipe_info) ? target.swipe_info[target.swipe_id ?? 0] : null;
+    if (info) info.extra = { ...(info.extra || {}), stm_expression: label };
+    const idx = S.messages.indexOf(target);
+    if (idx >= 0) {
+        const stick = nearBottom();
+        rerenderMessage(idx);
+        if (stick) {
+            scrollToEnd();
+            document.querySelector(`.msg[data-i="${idx}"] .sprite img`)?.addEventListener('load', () => scrollToEnd(), { once: true });
+        }
+    }
+    saveChatSoon();
 }
 
 // ------------------------------------------------------------------------
@@ -2316,7 +2915,7 @@ async function uploadPending() {
     for (const p of S.pending) {
         const { base64, format } = await prepareImage(p.file);
         const name = `${Date.now()}_${++n}`;
-        const url = await api.uploadImage(base64, format, S.char.name, name);
+        const url = await api.uploadImage(base64, format, chatTitle(), name);
         media.push({ url, type: 'image', title: p.file.name, source: 'upload' });
     }
     return media;
@@ -2657,6 +3256,15 @@ function previewNode(id) {
 // Boot
 // ------------------------------------------------------------------------
 async function boot() {
+    creator = initCreator({
+        S, api, el, icon, ICONS, openSheet, closeSheet, toast, persistSettings, confirmTwice, saveBlob, saveTextFile,
+        oai, ui, pu, applyPreset, presetFromSettings, range, steppedRange, toggle, fmtTokens, openSettings,
+        renderChatHeader, renderMessages, refreshChars, renderChars, loadVisuals, isGroup, substitute, macroCtx,
+        setSheetGuard: (fn) => { S.sheetGuard = fn; },
+        reloadPresets: async () => { const fresh = await api.loadSettings(); S.presets = fresh.presets; S.worldNames = fresh.worldNames; },
+        openChat: (hash) => { location.hash = hash; },
+        reopenGroup: async () => { if (S.group) { await openGroup(S.group.id); } },
+    });
     const loaded = await api.loadSettings();
     S.settings = loaded.settings;
     S.presets = loaded.presets;
@@ -2682,7 +3290,8 @@ async function boot() {
     $('#btn-back').addEventListener('click', () => { if (history.length > 1) history.back(); else location.hash = '#/'; });
     $('#btn-chats').addEventListener('click', () => chatsSheet());
     $('#btn-chat-settings').addEventListener('click', () => openSettings('connection'));
-    $('#btn-char-info').addEventListener('click', () => charInfoSheet());
+    $('#btn-char-info').addEventListener('click', () => (isGroup() ? creator.groupEditor(S.group) : charInfoSheet()));
+    $('#btn-create').addEventListener('click', () => creator.hub());
     $('#btn-tools').addEventListener('click', () => { if (!S.busy) toolsSheet(); });
     $('#btn-send').addEventListener('click', send);
     $('#scrim').addEventListener('click', () => closeSheet());
@@ -2696,6 +3305,11 @@ async function boot() {
         }
     });
     setupTreeGestures();
+    // Pictures load after the chat is drawn; keep the view at the bottom if it was there.
+    const box = $('#messages');
+    let pinned = true;
+    box.addEventListener('scroll', () => { pinned = nearBottom(); }, { passive: true });
+    box.addEventListener('load', () => { if (pinned) box.scrollTop = box.scrollHeight; }, true);
     $('#image-input').addEventListener('change', (e) => { addPending([...e.target.files]); e.target.value = ''; });
     $('#lightbox').addEventListener('click', () => { $('#lightbox').hidden = true; });
     $('#input').addEventListener('paste', (e) => {
@@ -2708,6 +3322,8 @@ async function boot() {
     persistSettings();
     await route();
 }
+
+let creator = null;
 
 boot().catch((e) => {
     console.error(e);

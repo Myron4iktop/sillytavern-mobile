@@ -244,6 +244,25 @@ class MainActivity : Activity() {
             "toast" -> { bridge.toast(args.optString(0)); null }
             "serverLog" -> bridge.serverLog()
             "restartServer" -> { bridge.restartServer(); null }
+            "data" -> {
+                // Backup and restore: slow file work, so off the UI thread; the reply comes when done.
+                val id = msg.optInt("id")
+                val send = { r: String -> handler.post { reply.postMessage(JSONObject().put("id", id).put("result", r).toString()) }; Unit }
+                val action = args.optString(0)
+                val a = try { JSONObject(args.optString(1).ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                if (action == "restore") {
+                    pendingRestore?.invoke(JSONObject().put("cancelled", true).toString())
+                    pendingRestore = send
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    try { startActivityForResult(i, 44) } catch (e: Exception) { pendingRestore = null; send(JSONObject().put("error", "No file picker: ${e.message}").toString()) }
+                    return
+                }
+                thread(name = "st-data") {
+                    val r = try { bridge.data(action, a.toString()) } catch (e: Exception) { JSONObject().put("error", e.message ?: "failed").toString() }
+                    send(r)
+                }
+                return
+            }
             "llm" -> {
                 // May touch the network or disk, so it runs off the UI thread and replies when done.
                 val id = msg.optInt("id")
@@ -257,6 +276,26 @@ class MainActivity : Activity() {
         }
         if (msg.has("id") && msg.optBoolean("reply")) {
             reply.postMessage(JSONObject().put("id", msg.optInt("id")).put("result", result ?: "").toString())
+        }
+    }
+
+    /** Reply for a restore waiting on the file picker. */
+    private var pendingRestore: ((String) -> Unit)? = null
+
+    /** Stops the server, runs [work] on the data folder, then starts the server and reloads the app. */
+    private fun withServerStopped(work: () -> Unit) {
+        startService(Intent(this, ServerService::class.java).setAction(ServerService.ACTION_STOP))
+        Thread.sleep(300)
+        ServerService.waitStopped()
+        try {
+            work()
+        } finally {
+            handler.post {
+                appLoaded = false
+                showLoading()
+                ServerService.start(this@MainActivity)
+                handler.post(poll)
+            }
         }
     }
 
@@ -328,6 +367,31 @@ class MainActivity : Activity() {
             return LocalLlm.statusJson(ctx)
         }
 
+        /** Backup and restore actions; every one returns JSON. */
+        @JavascriptInterface
+        fun data(action: String, argsJson: String): String {
+            val a = try { JSONObject(argsJson.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            val ctx = this@MainActivity
+            return try {
+                when (action) {
+                    "backup" -> DataBackup.backup(ctx, a.optBoolean("keys", false)).toString()
+                    "backupInfo" -> JSONObject().put("undo", DataBackup.undoInfo(ctx) ?: JSONObject.NULL).toString()
+                    "restoreUndo" -> {
+                        if (DataBackup.undoInfo(ctx) == null) throw IllegalStateException("There is no restore to undo.")
+                        thread(name = "st-undo") {
+                            try { withServerStopped { DataBackup.undoRestore(ctx) }; toast("Your data from before the restore is back.") }
+                            catch (e: Exception) { toast("Undo failed: ${e.message}") }
+                        }
+                        JSONObject().put("ok", true).toString()
+                    }
+                    "restore" -> JSONObject().put("error", "Restoring needs a newer Android System WebView.").toString()
+                    else -> JSONObject().put("error", "Unknown action").toString()
+                }
+            } catch (e: Exception) {
+                JSONObject().put("error", e.message ?: "failed").toString()
+            }
+        }
+
         @JavascriptInterface
         fun restartServer() = handler.post {
             startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_STOP))
@@ -368,7 +432,8 @@ class MainActivity : Activity() {
                 toast: function (msg) { call('toast', [String(msg)]); },
                 serverLog: function () { return call('serverLog', [], true); },
                 restartServer: function () { call('restartServer'); },
-                llm: function (action, args) { return call('llm', [String(action), JSON.stringify(args || {})], true); }
+                llm: function (action, args) { return call('llm', [String(action), JSON.stringify(args || {})], true); },
+                data: function (action, args) { return call('data', [String(action), JSON.stringify(args || {})], true); }
               });
             })();
         """.trimIndent()
@@ -379,6 +444,25 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 43) {
             data?.data?.takeIf { resultCode == RESULT_OK }?.let { uri -> LocalLlm.importUri(this, uri) }
+            return
+        }
+        if (requestCode == 44) {
+            val send = pendingRestore ?: return
+            pendingRestore = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) { send(JSONObject().put("cancelled", true).toString()); return }
+            thread(name = "st-restore") {
+                try {
+                    var failure: Exception? = null
+                    send(JSONObject().put("ok", true).toString())
+                    withServerStopped {
+                        try { DataBackup.restore(this, uri) } catch (e: Exception) { failure = e }
+                    }
+                    toast(failure?.let { "Restore failed: ${it.message}. Your data was not changed." } ?: "Backup restored.")
+                } catch (e: Exception) {
+                    toast("Restore failed: ${e.message}")
+                }
+            }
             return
         }
         if (requestCode != 42) return

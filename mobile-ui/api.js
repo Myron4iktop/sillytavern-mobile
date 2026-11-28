@@ -269,6 +269,150 @@ export async function getWorld(name) {
     try { return await post('/api/worldinfo/get', { name }); } catch { return null; }
 }
 
+export async function listWorlds() {
+    const res = await post('/api/worldinfo/list');
+    return Array.isArray(res) ? res : [];
+}
+
+export async function saveWorld(name, data) {
+    return post('/api/worldinfo/edit', { name, data });
+}
+
+export async function deleteWorld(name) {
+    return post('/api/worldinfo/delete', { name });
+}
+
+/** Imports a lorebook file; `converted` (optional) is ready-made SillyTavern JSON. Returns its name. */
+export async function importWorld(file, converted) {
+    const fd = new FormData();
+    fd.append('avatar', file);
+    if (converted) fd.append('convertedData', JSON.stringify(converted));
+    const res = await upload('/api/worldinfo/import', fd);
+    if (!res?.name) throw new Error(`${file.name} isn't a lorebook SillyTavern recognises.`);
+    return res.name;
+}
+
+// ---- Presets --------------------------------------------------------------
+
+export async function deletePreset(name) {
+    return post('/api/presets/delete', { apiId: 'openai', name });
+}
+
+// ---- New characters -------------------------------------------------------
+
+/** Creates a character from editor fields; returns its avatar file name (e.g. "Name.png"). */
+export async function createCharacter(fields, picture) {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) {
+        if (v === undefined || v === null) continue;
+        if (Array.isArray(v)) v.forEach(x => fd.append(k, x));
+        else fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+    }
+    if (picture) fd.append('avatar', picture);
+    const r = await fetch('/api/characters/create', { method: 'POST', headers: await headers(false), body: fd });
+    if (!r.ok) throw new Error(`Could not create the character (${r.status})`);
+    return (await r.text()).trim();
+}
+
+// ---- Sprites and pictures -------------------------------------------------
+
+export async function uploadSprite(folder, label, file, spriteName) {
+    const fd = new FormData();
+    fd.append('name', folder);
+    fd.append('label', label);
+    if (spriteName) fd.append('spriteName', spriteName);
+    fd.append('avatar', file);
+    return upload('/api/sprites/upload', fd);
+}
+
+export async function uploadSpriteZip(folder, file) {
+    const fd = new FormData();
+    fd.append('name', folder);
+    fd.append('avatar', file);
+    return upload('/api/sprites/upload-zip', fd);
+}
+
+export async function deleteSprite(folder, spriteName) {
+    return post('/api/sprites/delete', { name: folder, label: spriteName, spriteName });
+}
+
+export async function deleteUserImage(path) {
+    return post('/api/images/delete', { path: String(path).replace(/^\//, '').split('/').map(decodeURIComponent).join('/') });
+}
+
+// ---- Groups ---------------------------------------------------------------
+
+export async function listGroups() {
+    const res = await post('/api/groups/all');
+    return Array.isArray(res) ? res : [];
+}
+
+export async function createGroup(group) {
+    return post('/api/groups/create', group);
+}
+
+export async function saveGroup(group) {
+    const { date_added, create_date, date_last_chat, chat_size, ...clean } = group;
+    return post('/api/groups/edit', clean);
+}
+
+export async function deleteGroup(id) {
+    return post('/api/groups/delete', { id });
+}
+
+export async function getGroupChat(id) {
+    const res = await post('/api/chats/group/get', { id });
+    return Array.isArray(res) ? res : [];
+}
+
+export async function saveGroupChat(id, header, messages, force = false) {
+    const r = await post('/api/chats/group/save', { id, chat: [header, ...messages], force }, { raw: true });
+    if (!r.ok) {
+        let data = {};
+        try { data = await r.json(); } catch { /* ignore */ }
+        const err = new Error(data.error === 'integrity' ? 'integrity' : `Saving chat failed (${r.status})`);
+        err.integrity = data.error === 'integrity';
+        throw err;
+    }
+}
+
+export async function deleteGroupChat(id) {
+    return post('/api/chats/group/delete', { id }, { raw: true });
+}
+
+export async function groupChatInfo(id) {
+    try { return await post('/api/chats/group/info', { id }); } catch { return null; }
+}
+
+export async function renameGroupChat(oldName, newName) {
+    return post('/api/chats/rename', {
+        original_file: oldName.endsWith('.jsonl') ? oldName : `${oldName}.jsonl`,
+        renamed_file: newName.endsWith('.jsonl') ? newName : `${newName}.jsonl`,
+        is_group: true,
+    });
+}
+
+export async function exportGroupChat(fileName, format = 'jsonl') {
+    const file = fileName.endsWith('.jsonl') ? fileName : `${fileName}.jsonl`;
+    const res = await post('/api/chats/export', {
+        file, format, is_group: true,
+        exportfilename: file.replace(/\.jsonl$/, format === 'txt' ? '.txt' : '.jsonl'),
+    });
+    if (typeof res?.result !== 'string') throw new Error(res?.message || 'Export failed');
+    return res.result;
+}
+
+// ---- Backup ---------------------------------------------------------------
+
+/** Downloads SillyTavern's own full-data backup (a .zip of the user folder, without API keys). */
+export async function downloadBackup() {
+    const me = await fetch('/api/users/me', { headers: await headers() }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const handle = me?.handle || 'default-user';
+    const r = await post('/api/users/backup', { handle }, { raw: true });
+    if (!r.ok) throw new Error(`Backup failed (${r.status})`);
+    return r.blob();
+}
+
 // ---- Models / generation --------------------------------------------------
 
 export async function listModels(conn) {
