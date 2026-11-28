@@ -120,6 +120,8 @@ export function initCreator(ctx) {
                 tile('sliders', 'Presets & prompts', 'Samplers and the prompts sent with every message.', () => presets()),
                 tile('regex', 'Regex scripts', 'Find-and-replace rules for replies and prompts.', () => regexManager(S.char && !S.group ? S.char : null)),
                 tile('user', 'Personas', 'Who you are in the story.', () => ctx.openSettings('persona'))),
+            el('button', { class: 'hub-tile hub-wide', onclick: () => pickCharacterToEdit() }, icon(ICONS.edit), el('b', {}, 'Edit a character'), el('span', {}, 'All fields of a card you already have, Advanced included. Tip: long-press a character in the list.')),
+            draftList(),
             preset ? el('div', { class: 'prompt-card', style: 'margin-top:10px' },
                 el('div', { class: 'pc-head' }, el('span', {}, 'Preset: ', el('b', {}, preset)),
                     el('button', {
@@ -131,9 +133,25 @@ export function initCreator(ctx) {
     }
 
     // ---- characters ---------------------------------------------------------------
-    async function characterEditor(c) {
+    // Unfinished new characters, kept in the app's settings until created or deleted.
+    const drafts = () => (ui().charDrafts ??= []);
+    const shrinkPic = (file) => new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+            const k = Math.min(1, 768 / Math.max(img.width, img.height));
+            const cv = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+            cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+            resolve(cv.toDataURL('image/jpeg', 0.88));
+        };
+        img.onerror = () => resolve(null);
+        img.src = URL.createObjectURL(file);
+    });
+
+    async function characterEditor(c, draft = null) {
         const creating = !c;
-        if (creating) c = { name: '', description: '', personality: '', scenario: '', first_mes: '', mes_example: '', data: { extensions: {} }, tags: [] };
+        if (draft) c = structuredClone(draft.card);
+        else if (creating) c = { name: '', description: '', personality: '', scenario: '', first_mes: '', mes_example: '', data: { extensions: {} }, tags: [] };
+        let draftId = draft?.id || null;
         const d = c.data || {};
         const fields = {};
         let dirty = false;
@@ -182,10 +200,47 @@ export function initCreator(ctx) {
         const pic = el('input', { type: 'file', accept: 'image/*', hidden: true });
         const picImg = el('img', { src: creating ? '/img/ai4.png' : api.avatarThumb(c.avatar) + '&t=' + (S.picStamp || 0), alt: '' });
         let newPic = null;
+        let picData = draft?.pic || null;
+        if (picData) { picImg.src = picData; fetch(picData).then(r => r.blob()).then(b => { newPic = new File([b], 'avatar.jpg', { type: 'image/jpeg' }); }); }
         pic.addEventListener('change', () => {
             newPic = pic.files[0] || null;
+            picData = null;
             if (newPic) { picImg.src = URL.createObjectURL(newPic); markDirty(); }
         });
+
+        /** Everything typed so far, shaped like a character card. */
+        const collect = () => {
+            const v = (k) => fields[k]?.value ?? '';
+            const tags = v('tags').split(',').map(t => t.trim()).filter(Boolean);
+            return {
+                name: v('name'), description: v('description'), personality: v('personality'), scenario: v('scenario'),
+                first_mes: v('first_mes'), mes_example: v('mes_example'), tags, talkativeness: Number(talk.value),
+                data: {
+                    system_prompt: v('system_prompt'), post_history_instructions: v('post_history_instructions'),
+                    creator_notes: v('creator_notes'), tags, creator: v('creator'), character_version: v('character_version'),
+                    alternate_greetings: [...greetings],
+                    extensions: { depth_prompt: { prompt: v('depth_prompt'), depth: Number(v('depth_depth')) || 0, role: roleSel.value }, world: worldSel.value, talkativeness: Number(talk.value) },
+                },
+            };
+        };
+        const saveDraft = async (quiet = false) => {
+            if (newPic && !picData) picData = await shrinkPic(newPic);
+            const card = collect();
+            const list = drafts();
+            const entry = { id: draftId || 'd' + Date.now().toString(36), updated: Date.now(), card, pic: picData };
+            draftId = entry.id;
+            const i = list.findIndex(x => x.id === entry.id);
+            if (i >= 0) list[i] = entry; else list.unshift(entry);
+            dirty = false;
+            await persistSettings();
+            setStatus(status, 'Saved to drafts. Find it under Create.', 'ok');
+            if (quiet) toast(`Saved “${card.name.trim() || 'Untitled'}” to drafts`);
+        };
+        const dropDraft = () => {
+            if (!draftId) return;
+            ui().charDrafts = drafts().filter(x => x.id !== draftId);
+            persistSettings();
+        };
 
         const save = async () => {
             const v = (k) => fields[k].value;
@@ -206,6 +261,7 @@ export function initCreator(ctx) {
                         depth_prompt_role: depthPrompt.role,
                     }, newPic);
                     dirty = false;
+                    dropDraft();
                     await ctx.refreshChars();
                     closeSheet(true, true);
                     toast(`${name} created`);
@@ -245,7 +301,7 @@ export function initCreator(ctx) {
             el('button', { class: 'list-item', onclick: () => regexManager(c) }, icon(ICONS.regex), el('div', { class: 'li-main' }, el('b', {}, 'Regex scripts'), el('span', {}, `${(d.extensions?.regex_scripts || []).length} in this character`))));
 
         const root = el('div', { class: 'editor' },
-            el('h2', {}, creating ? 'New character' : `Edit ${c.name}`),
+            el('h2', {}, creating ? (draftId ? 'Draft character' : 'New character') : `Edit ${c.name}`),
             el('div', { class: 'char-info-hero' },
                 el('button', { class: 'pic-btn', 'aria-label': 'Change picture', onclick: () => pic.click() }, picImg, el('span', {}, creating ? 'Picture' : 'Change')),
                 el('div', { style: 'flex:1;min-width:0' }, line('name', 'Name', c.name, { placeholder: 'Character name' }))),
@@ -272,10 +328,55 @@ export function initCreator(ctx) {
                 line('tags', 'Tags (comma separated)', (d.tags || c.tags || []).join(', ')),
                 el('div', { class: 'field-row' }, line('creator', 'Creator', d.creator), line('character_version', 'Version', d.character_version))),
             el('div', { class: 'save-bar' }, status,
-                el('button', { class: 'btn', onclick: () => { if (can()) closeSheet(false, true); } }, 'Close'),
+                creating
+                    ? el('button', { class: 'btn', onclick: () => saveDraft() }, 'Save draft')
+                    : el('button', { class: 'btn', onclick: () => { if (can()) closeSheet(false, true); } }, 'Close'),
                 el('button', { class: 'btn primary', onclick: save }, creating ? 'Create' : 'Save')));
         openSheet(root, { tall: true });
-        const can = guard(() => dirty, status);
+        // A new character is never thrown away by closing: unsaved work goes to drafts.
+        if (creating) ctx.setSheetGuard(() => { if (dirty) saveDraft(true); return true; });
+        const can = creating ? () => true : guard(() => dirty, status);
+    }
+
+    /** Opens the full editor for a saved character. */
+    async function editExisting(avatar) {
+        try { characterEditor(await api.getCharacter(avatar)); } catch (e) { toast(e.message); }
+    }
+
+    function pickCharacterToEdit() {
+        const q = el('input', { type: 'search', placeholder: 'Search characters' });
+        const list = el('div', { class: 'action-list' });
+        const draw = () => {
+            const term = q.value.trim().toLowerCase();
+            const found = S.chars.filter(c => !term || c.name.toLowerCase().includes(term)).slice(0, 200);
+            list.replaceChildren(...found.map(c => el('button', { class: 'list-item', onclick: () => editExisting(c.avatar) },
+                el('img', { src: api.avatarThumb(c.avatar), alt: '', loading: 'lazy' }), el('div', { class: 'li-main' }, el('b', {}, c.name)))));
+            if (!found.length) list.append(el('p', { class: 'hint' }, 'No characters match.'));
+        };
+        q.addEventListener('input', draw);
+        openSheet(el('div', {}, el('h2', {}, 'Edit a character'), el('label', { class: 'field' }, q), list), { tall: true });
+        draw();
+    }
+
+    function draftList() {
+        if (!drafts().length) return null;
+        const when = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const box = el('div', { class: 'action-list', style: 'margin-top:10px' });
+        const draw = () => {
+            box.replaceChildren(el('h3', { style: 'margin:4px 0 6px' }, 'Drafts'), ...drafts().map(dr => el('div', { class: 'list-item draft-item' },
+                dr.pic ? el('img', { src: dr.pic, alt: '' }) : icon(ICONS.edit),
+                el('button', { class: 'li-main', onclick: () => characterEditor(null, dr) },
+                    el('b', {}, dr.card.name.trim() || 'Untitled character'), el('span', {}, 'Saved ' + when(dr.updated))),
+                el('button', {
+                    class: 'icon-btn', 'aria-label': 'Delete draft', onclick: (e) => {
+                        if (!confirmTwice(e.currentTarget, 'Delete?')) return;
+                        ui().charDrafts = drafts().filter(x => x.id !== dr.id); persistSettings();
+                        if (drafts().length) draw(); else box.remove();
+                    },
+                }, icon(ICONS.trash)))));
+        };
+        draw();
+        return box;
     }
 
     // ---- groups -------------------------------------------------------------------
@@ -1151,5 +1252,5 @@ export function initCreator(ctx) {
             }, 'Add a picture'));
     }
 
-    return { hub, characterEditor, groupEditor, lorebooks, lorebookFor, lorebookEditor, presets, presetEditor, regexManager, picturesFor, bookFromCard };
+    return { hub, characterEditor, editExisting, groupEditor, lorebooks, lorebookFor, lorebookEditor, presets, presetEditor, regexManager, picturesFor, bookFromCard };
 }

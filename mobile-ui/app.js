@@ -410,10 +410,22 @@ function renderChars() {
             continue;
         }
         const blurb = (c.creator_notes || c.data?.creator_notes || c.description || '').replace(/\s+/g, ' ').slice(0, 90);
-        grid.append(el('button', { class: 'char-card', onclick: () => { location.hash = '#/chat/' + encodeURIComponent(c.avatar); } },
+        const card = el('button', { class: 'char-card', onclick: () => { if (card.dataset.held) { delete card.dataset.held; return; } location.hash = '#/chat/' + encodeURIComponent(c.avatar); } },
             el('img', { src: api.avatarThumb(c.avatar), alt: '', loading: 'lazy' }),
-            el('div', { class: 'cap' }, el('b', {}, c.name), el('span', {}, blurb), el('span', { class: 'when' }, lastChatLabel(c)))));
+            el('div', { class: 'cap' }, el('b', {}, c.name), el('span', {}, blurb), el('span', { class: 'when' }, lastChatLabel(c))));
+        onLongPress(card, () => { card.dataset.held = '1'; creator.editExisting(c.avatar); });
+        grid.append(card);
     }
+}
+
+/** Calls fn after a ~550 ms press that doesn't move (scrolling cancels it). */
+function onLongPress(node, fn) {
+    let t = 0, x = 0, y = 0;
+    const cancel = () => clearTimeout(t);
+    node.addEventListener('pointerdown', (e) => { x = e.clientX; y = e.clientY; cancel(); t = setTimeout(() => { navigator.vibrate?.(15); fn(); }, 550); });
+    node.addEventListener('pointermove', (e) => { if (Math.abs(e.clientX - x) + Math.abs(e.clientY - y) > 10) cancel(); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => node.addEventListener(ev, cancel));
+    node.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
 function lastChatLabel(c) {
