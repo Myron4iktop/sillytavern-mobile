@@ -83,6 +83,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - run: pip install pillow
+      - name: Free disk space for the emulator
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/lib/android/sdk/ndk || true
+          rm -rf ~/.gradle/caches/build-cache-* android/app/build/intermediates || true
+          df -h / | tail -1
       - name: Download a tiny test model
         run: curl -fsSL -o out/tiny.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf || echo "tiny model unavailable"
 
@@ -95,7 +100,7 @@ jobs:
           arch: x86_64
           target: google_apis
           ram-size: 4096M
-          disk-size: 6000M
+          disk-size: 4000M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
           profile: pixel_6
