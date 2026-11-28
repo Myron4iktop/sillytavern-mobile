@@ -27,6 +27,8 @@ The first launch unpacks about 300 MB and takes a minute or two. Later launches 
 - Backup: one .zip of all your data (same layout as SillyTavern's own backup), restore it in the app, and undo the last restore
 - Picture attachments for models that can see images (shrunk before sending; tap to view full screen)
 - Interactive messages: buttons, sliders, text and password fields, checkboxes, dropdowns and text fields in replies work; changes wait for a ✅ and are saved into the message, with a [Chose: …] line added to your next message. Optional sandboxed apps (```html blocks with scripts; no network or app access) and editable prompt guides
+- Scenario Crafter (chat → ⋯ menu): writes a fresh opening, a new version of the last reply, or a plot twist from tropes, moods, twists or your own idea, with tone, context options and an optional scenario note kept in the prompt. Ported from the [Scenario Crafter](https://github.com/mokimoko/SillyTavern-ScenarioCrafter) extension by mokimoko (see Credits)
+- Full UI round trip: "Open this chat in full SillyTavern" (chat → ⋯ menu) opens the same chat there, for extensions and anything else; the "Mobile view" button saves and brings you back to that chat
 - Gibberish guard: stops a reply as soon as it turns into multilingual "token soup" or loops the same phrases, keeps the good part and offers to try again
 - On-device models: run a small .gguf model on the phone with the bundled llama.cpp (Settings → Connection → On this phone); pick a file or download one from Hugging Face, no key or internet needed while chatting
 - Optional separate model for "Write my reply for me"
@@ -69,5 +71,10 @@ cd android && gradle assembleRelease
 Release builds are signed with a key from the environment (`STM_KEYSTORE_FILE`, `STM_KEYSTORE_PASSWORD`, `STM_KEY_ALIAS`, `STM_KEY_PASSWORD`);
 in CI these come from repository secrets. A build signed with your own key can't install over the official releases
 (Android requires the same key), so uninstall first or use a different package name.
+
+## Credits
+- [SillyTavern](https://github.com/SillyTavern/SillyTavern) by the SillyTavern team (AGPL-3.0): the server and full UI this app runs.
+- [Scenario Crafter](https://github.com/mokimoko/SillyTavern-ScenarioCrafter) by mokimoko (© 2026 nrahis, MIT): the scenario prompts, tropes, moods, tones and plot twists in `mobile-ui/scenario-crafter/` and the prompt design in `mobile-ui/scenario.js` come from this extension. Its licence is in `mobile-ui/scenario-crafter/LICENSE.txt`. The scenario note uses the extension's own chat key, so the extension in the full UI and this port understand each other's notes.
+- Node.js and llama.cpp builds from [Termux](https://github.com/termux/termux-packages).
 
 SillyTavern is AGPL-3.0; this project is too.

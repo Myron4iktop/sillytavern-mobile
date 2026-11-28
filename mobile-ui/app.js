@@ -10,6 +10,7 @@ import * as G from './groups.js';
 import * as MEM from './memory.js';
 import * as VIS from './visuals.js';
 import { initCreator } from './creator.js';
+import { initScenario } from './scenario.js';
 
 export const GUIDE_HTML = `<interactive_html>
 You may put interactive HTML into replies when it fits the scene: menus, shops, phone or terminal screens, character sheets, choices, control panels.
@@ -63,6 +64,7 @@ const ICONS = {
     more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
     check: '<path d="M5 12l5 5 9-10"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     redo: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',
@@ -969,7 +971,7 @@ function promptFor({ ch, promptHistory, persona, wi, mode, useConn, memory }) {
     return buildPrompt({
         oai: promptOai, powerUser: pu(), char: ch, history: promptHistory, userName: persona.name,
         persona: persona.description, wi, impersonate: mode === 'impersonate', continuing: mode === 'continue', model: conn().model,
-        group, memory,
+        group, memory, extraInject: scenario?.noteInject() || [],
         regex: (text, isUser, depth) => rx(text, isUser ? PLACEMENT.USER_INPUT : PLACEMENT.AI_OUTPUT, { isPrompt: true, depth }, ch),
     });
 }
@@ -1508,6 +1510,7 @@ function toolsSheet() {
     items.push(actionItem('plus', 'New chat', () => startNewChat()));
     if (ui().memoryOn) items.push(actionItem('memory', 'Memory summary', () => memorySheet()));
     if (ui().visuals.on) items.push(actionItem('image', 'Chat background', () => backgroundSheet()));
+    items.push(actionItem('edit', S.header?.chat_metadata?.scenariocrafter_note ? 'Scenario Crafter (note active)' : 'Scenario Crafter', () => scenario.open()));
     items.push(actionItem('swords', ui().combatOn ? 'Combat HUD: on (tap to turn off)' : 'Combat HUD: off (tap to turn on)', () => {
         const u = ui();
         u.combatOn = !u.combatOn;
@@ -1516,6 +1519,7 @@ function toolsSheet() {
         toast(u.combatOn ? 'Combat HUD on. Replies will end with a fight HUD.' : 'Combat HUD off');
     }));
     items.push(actionItem('chat', isGroup() ? `All chats in ${S.group.name}` : 'All chats with ' + S.char.name, () => chatsSheet()));
+    items.push(actionItem('external', 'Open this chat in full SillyTavern', () => { closeSheet(true); openFullUi(); }));
     if (!isGroup()) items.push(actionItem('tree', 'Chat tree', () => { location.hash = '#/tree/' + encodeURIComponent(S.char.avatar); }));
     openSheet(el('div', { class: 'action-list' }, ...items));
 }
@@ -1766,9 +1770,16 @@ function characterEditor() {
     creator.characterEditor(S.char);
 }
 
-function openFullUi() {
-    if (window.AndroidBridge?.openFullUi) window.AndroidBridge.openFullUi();
-    else location.href = '/';
+/** Opens the full SillyTavern UI, on the chat shown here when there is one (see full-ui-return.js). */
+async function openFullUi() {
+    let q = '';
+    try {
+        if (S.chatFile && (S.char || S.group) && location.hash.match(/^#\/(chat|group)\//)) {
+            await saveChatNow();
+            q = isGroup() ? '?stm_group=' + encodeURIComponent(S.group.id) : '?stm_char=' + encodeURIComponent(S.char.avatar);
+        }
+    } catch { /* open the full UI anyway */ }
+    location.href = '/' + q;
 }
 
 // ------------------------------------------------------------------------
@@ -3268,6 +3279,13 @@ function previewNode(id) {
 // Boot
 // ------------------------------------------------------------------------
 async function boot() {
+    scenario = initScenario({
+        S, api, el, icon, ICONS, openSheet, closeSheet, toast, persistSettings, ui, oai,
+        conn, ensureLocal, generationBody, isConnected, openSettings, isGroup, lastCharIndex, nowIso,
+        persona: () => currentPersona(), loadWorldBooks,
+        activateWorldInfo: (books, hist) => activateWorldInfo(books, hist, { charName: S.char?.name, userName: currentPersona().name, char: S.char }, S.settings.world_info_settings || {}),
+        startNewChat, saveChatNow, renderChatHeader, renderMessages,
+    });
     creator = initCreator({
         S, api, el, icon, ICONS, openSheet, closeSheet, toast, persistSettings, confirmTwice, saveBlob, saveTextFile,
         oai, ui, pu, applyPreset, presetFromSettings, range, steppedRange, toggle, fmtTokens, openSettings,
@@ -3336,6 +3354,7 @@ async function boot() {
 }
 
 let creator = null;
+let scenario = null;
 
 boot().catch((e) => {
     console.error(e);

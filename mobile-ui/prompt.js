@@ -186,7 +186,7 @@ function getOrder(oai) {
  * @param {object} [p.memory] summary of older messages: { text, position, depth, role } (SillyTavern Summarize settings)
  * @param {(text: string, isUser: boolean, depth: number) => string} [p.regex] prompt-only regex scripts for history
  */
-export function buildPrompt({ oai, powerUser, char, history, userName, persona, wi, impersonate, continuing, model, group, memory, regex }) {
+export function buildPrompt({ oai, powerUser, char, history, userName, persona, wi, impersonate, continuing, model, group, memory, regex, extraInject }) {
     const ctx = { charName: char.name, userName, char, persona, model, lastMessage: history.at(-1)?.mes || '', groupNames: group?.names };
     if (group?.cards) {
         // "Join character cards": every member's card fields together.
@@ -304,6 +304,8 @@ export function buildPrompt({ oai, powerUser, char, history, userName, persona, 
         if (dp?.prompt) inject.push({ depth: Number(dp.depth ?? 4), role: dp.role || 'system', content: substitute(dp.prompt, { ...ctx, charName: dp.charName || ctx.charName }) });
     }
     for (const e of wi?.depth || []) inject.push(e);
+    // Notes from ported extensions (e.g. Scenario Crafter's scenario note).
+    for (const e of extraInject || []) inject.push(e);
     for (const e of inChat.sort((a, b) => a.order - b.order)) inject.push(e);
     if (memory?.text && Number(memory.position) === 1) inject.push({ depth: Number(memory.depth ?? 2), role: roleName(Number(memory.role)), content: memory.text });
 
